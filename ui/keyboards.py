@@ -45,6 +45,11 @@ def contact_admin_keyboard():
         [InlineKeyboardButton("👤 Contact Admin", url=url)]
     ])
 
+def status_keyboard():
+    return InlineKeyboardMarkup([
+        _back("main_menu")
+    ])
+
 
 # ─── SOURCES ──────────────────────────────────────────────────────────────────
 

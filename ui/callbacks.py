@@ -37,7 +37,7 @@ from ui.keyboards import (
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
     caption_settings_menu, remove_words_menu,
-    admin_access_menu, contact_admin_keyboard,
+    admin_access_menu, contact_admin_keyboard, status_keyboard,
 )
 
 
@@ -231,7 +231,7 @@ async def _handle_callback_query(client, callback_query):
             
             await callback_query.message.edit_text(
                 status_text,
-                reply_markup=InlineKeyboardMarkup([_back("main_menu")])
+                reply_markup=status_keyboard()
             )
 
         elif data == "admin_access":
