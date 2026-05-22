@@ -99,7 +99,6 @@ def manage_mappings_menu(mappings):
 def edit_mapping_menu(mapping):
     src_count  = len(mapping.source_links)
     dst_count  = len(mapping.destination_links)
-    acc_name   = mapping.account.name if mapping.account else "Not Set"
     
     return InlineKeyboardMarkup([
         [
@@ -112,14 +111,17 @@ def edit_mapping_menu(mapping):
         ],
         [
             InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}"),
-            InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}")
+            InlineKeyboardButton("📝 Custom Caption", callback_data=f"f_custom_caption_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}"),
+            InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}")
         ],
         [
             InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),
             InlineKeyboardButton("⏹️ STOP",  callback_data=f"stop_live_{mapping.id}"),
         ],
         [
-            InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}"),
             InlineKeyboardButton("🔙 Back", callback_data="manage_mappings")
         ]
     ])
@@ -194,7 +196,6 @@ def filters_menu(mapping_id: int, f):
             InlineKeyboardButton(f"🚫 Strip Mentions {_check(getattr(f, 'remove_mentions', False))}", callback_data=f"f_toggle_mentions_{mapping_id}")
         ],
         [
-            InlineKeyboardButton("📝 Custom Caption", callback_data=f"f_custom_caption_{mapping_id}"),
             InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")
         ],
         [

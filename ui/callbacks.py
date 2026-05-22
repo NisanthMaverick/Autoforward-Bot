@@ -78,6 +78,12 @@ def _format_mapping_text(mapping) -> str:
 
     delay_text = "Instant (0s)" if mapping.delay == 0 else f"{mapping.delay}s"
 
+    caption_preview = "None (Keep Original)"
+    if mapping.filters and mapping.filters.custom_caption:
+        caption_preview = mapping.filters.custom_caption.replace("\n", " ")
+        if len(caption_preview) > 40:
+            caption_preview = caption_preview[:37] + "..."
+
     return (
         f"⚙️ **ROUTE CONFIGURATION**\n\n"
         f"📌 **Route Name:** `{mapping.name}`\n"
@@ -85,7 +91,8 @@ def _format_mapping_text(mapping) -> str:
         f"📥 **Sources:** `{src_text}`\n"
         f"📤 **Destinations:** `{dst_text}`\n"
         f"🤖 **Forwarding Bot:** {bot_text}\n"
-        f"⏱️ **Delay:** `{delay_text}`\n\n"
+        f"⏱️ **Delay:** `{delay_text}`\n"
+        f"📝 **Custom Caption:** `{caption_preview}`\n\n"
         f"✨ _New messages from sources will be forwarded to destinations after the specified delay._"
     )
 
@@ -1028,13 +1035,17 @@ async def handle_user_message(client, message):
             f = get_filter(db, mapping_id)
             if new_caption.upper() == "CLEAR":
                 f.custom_caption = None
-                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=filters_menu(mapping_id, f))
+                db.commit()
+                mapping = get_mapping(db, mapping_id)
+                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=edit_mapping_menu(mapping))
             else:
                 f.custom_caption = new_caption
-                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=filters_menu(mapping_id, f))
+                db.commit()
+                mapping = get_mapping(db, mapping_id)
+                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=edit_mapping_menu(mapping))
             
-            db.commit()
             sm.clear_state(user_id)
+
 
     except Exception as e:
         print(f"[Text Handler Error] state={state} error={e}")
