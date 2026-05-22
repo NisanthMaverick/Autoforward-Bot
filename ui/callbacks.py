@@ -101,20 +101,9 @@ def _format_mapping_text(mapping) -> str:
 
 WELCOME_TEXT = (
     "🚀 **Auto Forward Master Bot** 🚀\n\n"
-    "Welcome to the **Telegram Auto Forward Bot**! This bot helps you auto-forward messages "
-    "from multiple source channels/groups to multiple destination channels/groups in real time.\n\n"
-    "💡 **Key Features:**\n"
-    "• ⏱️ **Instant or Custom Delay:** Set a forwarding delay (up to 60s).\n"
-    "• 📝 **Custom Captions:** Use placeholders like `{file_name}`, `{file_size}`, and `{caption}`.\n"
-    "• 🚫 **Strip Mentions/Links:** Automatically remove @usernames and Telegram links.\n"
-    "• 🔍 **Keyword Filtering:** Apply Whitelists and Blacklists.\n"
-    "• 📂 **Extension Filters:** Whitelist specific file extensions (e.g. `.mp4`, `.pdf`).\n\n"
-    "⚙️ **How to Configure:**\n"
-    "1. Click the **⚙️ Settings Menu** button below (or send `/settings`).\n"
-    "2. Add your **Source Channels** and **Destination Channels** by forwarding a message.\n"
-    "3. Add your forwarding **Bot Token** or **Userbot Session**.\n"
-    "4. Go to **Map Source & Destination** to create a route, assign the bot, and start forwarding!\n\n"
-    "📌 _Note: This master bot only manages settings and does not need to be in any channel._"
+    "Welcome! This bot helps you auto-forward messages from multiple source channels/groups "
+    "to multiple destination channels/groups in real time. ⚡\n\n"
+    "Tap **⚙️ Settings Menu** below to get started! 👇"
 )
 
 SETTINGS_TEXT = (
