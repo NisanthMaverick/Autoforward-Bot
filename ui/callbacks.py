@@ -1012,15 +1012,14 @@ async def handle_user_message(client, message):
 
     text  = (message.text or "").strip()
     state = sm.get_state_name(user_id)
-    data  = sm.get_state_data(user_id)
+    state_data = sm.get_state_data(user_id)
+    data = state_data
 
     if not state:
         return  # Not in any active flow
 
     # Cancel command
     if text.lower() in ("/cancel", "cancel"):
-        state = sm.get_state_name(user_id)
-        state_data = sm.get_state_data(user_id)
         sm.clear_state(user_id)
         
         db = get_session()
