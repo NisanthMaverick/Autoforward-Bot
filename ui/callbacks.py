@@ -927,6 +927,11 @@ async def _handle_callback_query(client, callback_query):
         else:
             await callback_query.answer("Not implemented yet.", show_alert=True)
 
+    except MessageNotModified:
+        try:
+            await callback_query.answer()
+        except Exception:
+            pass
     except Exception as e:
         print(f"[Callback Error] data={data} error={e}")
         import traceback; traceback.print_exc()
