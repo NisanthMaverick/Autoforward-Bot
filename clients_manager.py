@@ -4,6 +4,7 @@ import config
 
 # Active forwarding clients: { mapping_id: pyrogram.Client }
 _active_clients: dict = {}
+_starting_mappings: set = set()
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -24,65 +25,69 @@ async def start_mapping_client(mapping, account):
     Pre-resolves all source and destination peers so Pyrogram
     can forward messages without 'Peer id invalid' errors.
     """
-    if mapping.id in _active_clients:
-        print(f"[ClientsManager] Mapping {mapping.id} already running.")
+    if mapping.id in _active_clients or mapping.id in _starting_mappings:
+        print(f"[ClientsManager] Mapping {mapping.id} already running or starting.")
         return
 
-    session_name = f"mapping_{mapping.id}_acc_{account.id}"
+    _starting_mappings.add(mapping.id)
+    try:
+        session_name = f"mapping_{mapping.id}_acc_{account.id}"
 
-    if account.is_bot:
-        client = Client(
-            session_name,
-            api_id=config.API_ID,
-            api_hash=config.API_HASH,
-            bot_token=account.session_string,
-            in_memory=True,
+        if account.is_bot:
+            client = Client(
+                session_name,
+                api_id=config.API_ID,
+                api_hash=config.API_HASH,
+                bot_token=account.session_string,
+                in_memory=True,
+            )
+        else:
+            client = Client(
+                session_name,
+                api_id=config.API_ID,
+                api_hash=config.API_HASH,
+                session_string=account.session_string,
+                in_memory=True,
+            )
+
+        _mapping_id = mapping.id
+
+        @client.on_message()
+        async def _on_message(cli, message):
+            await handle_new_message(cli, message, _mapping_id)
+
+        await client.start()
+
+        # ── Pre-resolve all source and destination peers ───────────────────────────
+        # This is critical for bots: Pyrogram must know about a channel
+        # before it can send messages to it. get_chat() populates the session cache.
+        all_chat_ids = (
+            [sl.source.chat_id for sl in mapping.source_links] +
+            [dl.destination.chat_id for dl in mapping.destination_links]
         )
-    else:
-        client = Client(
-            session_name,
-            api_id=config.API_ID,
-            api_hash=config.API_HASH,
-            session_string=account.session_string,
-            in_memory=True,
-        )
-
-    _mapping_id = mapping.id
-
-    @client.on_message()
-    async def _on_message(cli, message):
-        await handle_new_message(cli, message, _mapping_id)
-
-    await client.start()
-
-    # ── Pre-resolve all source and destination peers ───────────────────────────
-    # This is critical for bots: Pyrogram must know about a channel
-    # before it can send messages to it. get_chat() populates the session cache.
-    all_chat_ids = (
-        [sl.source.chat_id for sl in mapping.source_links] +
-        [dl.destination.chat_id for dl in mapping.destination_links]
-    )
-    for chat_id in all_chat_ids:
-        fixed_id = _fix_chat_id(chat_id)
-        if not account.is_bot:
+        for chat_id in all_chat_ids:
+            fixed_id = _fix_chat_id(chat_id)
+            if not account.is_bot:
+                try:
+                    await client.join_chat(fixed_id)
+                    print(f"[ClientsManager] Userbot joined/verified chat: {fixed_id}")
+                except Exception as je:
+                    je_str = str(je)
+                    if "USER_ALREADY_PARTICIPANT" in je_str or "UserAlreadyParticipant" in je_str:
+                        print(f"[ClientsManager] Userbot already in chat: {fixed_id}")
+                    else:
+                        print(f"[ClientsManager] Userbot join_chat warning for {fixed_id}: {je}")
             try:
-                await client.join_chat(fixed_id)
-                print(f"[ClientsManager] Userbot joined/verified chat: {fixed_id}")
-            except Exception as je:
-                je_str = str(je)
-                if "USER_ALREADY_PARTICIPANT" in je_str or "UserAlreadyParticipant" in je_str:
-                    print(f"[ClientsManager] Userbot already in chat: {fixed_id}")
-                else:
-                    print(f"[ClientsManager] Userbot join_chat warning for {fixed_id}: {je}")
-        try:
-            chat = await client.get_chat(fixed_id)
-            print(f"[ClientsManager] Resolved: {chat.title} ({fixed_id})")
-        except Exception as e:
-            print(f"[ClientsManager] Warning: could not resolve {fixed_id}: {e}")
+                chat = await client.get_chat(fixed_id)
+                print(f"[ClientsManager] Resolved: {chat.title} ({fixed_id})")
+            except Exception as e:
+                print(f"[ClientsManager] Warning: could not resolve {fixed_id}: {e}")
 
-    client.account_id = account.id
-    _active_clients[mapping.id] = client
-    print(f"[ClientsManager] Mapping {mapping.id} started (account: {account.name})")
+        client.account_id = account.id
+        _active_clients[mapping.id] = client
+        print(f"[ClientsManager] Mapping {mapping.id} started (account: {account.name})")
+    finally:
+        _starting_mappings.discard(mapping.id)
 
 
 def stop_mapping_client(mapping_id: int):
