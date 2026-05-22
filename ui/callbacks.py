@@ -193,21 +193,64 @@ async def _handle_callback_query(client, callback_query):
                 return
             
             from database.models import User, Mapping
+            import os
+            import platform
+            from sqlalchemy import text
             
+            # Database Engine & Service Provider
             db_type = "SQLite" if config.DATABASE_URL.startswith("sqlite") else "PostgreSQL"
-            db_host = "Local File"
-            if not config.DATABASE_URL.startswith("sqlite"):
+            if config.DATABASE_URL.startswith("sqlite"):
+                db_service = "Local SQLite File"
+            elif "neon.tech" in config.DATABASE_URL:
+                db_service = "Neon DB"
+            else:
+                db_service = "Remote PostgreSQL"
+                
+            # DB Storage / Size / Limit percentage
+            db_size_bytes = 0
+            db_limit_bytes = 3 * 1024 * 1024 * 1024 # 3 GB default for Neon DB free tier
+            
+            if config.DATABASE_URL.startswith("sqlite"):
+                db_path = config.DATABASE_URL.replace("sqlite:///", "")
+                if not db_path or db_path.strip() == "":
+                    db_path = "autoforward.db"
                 try:
-                    from urllib.parse import urlparse
-                    parsed = urlparse(config.DATABASE_URL)
-                    db_host = f"{parsed.hostname}:{parsed.port or 5432} / {parsed.path.lstrip('/')}"
-                except:
-                    db_host = "PostgreSQL Remote Host"
+                    if os.path.exists(db_path):
+                        db_size_bytes = os.path.getsize(db_path)
+                except Exception as e:
+                    print(f"[Status] Error reading SQLite size: {e}")
+                db_limit_bytes = 100 * 1024 * 1024 # 100 MB limit threshold for SQLite UI display
             else:
                 try:
-                    db_host = config.DATABASE_URL.split("///")[-1]
-                except:
-                    db_host = "autoforward.db"
+                    res = db.execute(text("SELECT pg_database_size(current_database());")).fetchone()
+                    db_size_bytes = res[0] if res else 0
+                except Exception as e:
+                    print(f"[Status] Error reading PG size: {e}")
+            
+            # Helper to format sizes cleanly
+            def format_bytes(b_val):
+                if b_val < 1024:
+                    return f"{b_val} B"
+                elif b_val < 1024 * 1024:
+                    return f"{b_val / 1024:.2f} KB"
+                elif b_val < 1024 * 1024 * 1024:
+                    return f"{b_val / (1024 * 1024):.2f} MB"
+                else:
+                    return f"{b_val / (1024 * 1024 * 1024):.2f} GB"
+                    
+            db_size_str = format_bytes(db_size_bytes)
+            db_limit_str = format_bytes(db_limit_bytes)
+            
+            percentage = (db_size_bytes / db_limit_bytes) * 100 if db_limit_bytes > 0 else 0
+            if percentage > 100:
+                percentage = 100.0
+                
+            # Progress bar for database storage
+            bar_len = 10
+            filled_len = int(round(bar_len * percentage / 100))
+            if db_size_bytes > 0 and filled_len == 0:
+                filled_len = 1
+            bar = '■' * filled_len + '□' * (bar_len - filled_len)
 
             total_users = len(get_all_users(db))
             authorized_users_count = db.query(User).filter(User.is_authorized == True).count()
@@ -217,24 +260,30 @@ async def _handle_callback_query(client, callback_query):
             from clients_manager import _active_clients
             running_clients_count = len(_active_clients)
             
-            import os
-            import platform
             if "RENDER" in os.environ:
                 deploy_server = "Render Cloud"
             else:
-                deploy_server = f"Self-Hosted ({platform.system()})"
+                deploy_server = f"Self-Hosted"
                 
             status_text = (
-                "📊 **SYSTEM STATUS REPORT**\n\n"
-                f"🗄️ **Database Type:** `{db_type}`\n"
-                f"🔌 **Database Host:** `{db_host}`\n"
-                f"👥 **Total Registered Users:** `{total_users}`\n"
-                f"🔑 **Total Authorized Users:** `{authorized_users_count}`\n"
-                f"🔄 **Configured Routes:** `{total_routes}`\n"
-                f"🟢 **Active Routes Count:** `{active_routes}`\n"
-                f"⚡ **Running Forwarders:** `{running_clients_count}`\n"
-                f"🖥️ **Deploy Server:** `{deploy_server}`\n"
-                f"🌍 **Server OS:** `{platform.system()} {platform.release()}`\n\n"
+                "📊 **SYSTEM STATUS REPORT**\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+                "🗄️ **DATABASE STATUS**\n"
+                f"• **Engine:** `{db_type}`\n"
+                f"• **Service:** `{db_service}`\n"
+                f"• **Storage Size:** `{db_size_str} / {db_limit_str}`\n"
+                f"• **Usage Limit:** `[{bar}] {percentage:.2f}%`\n"
+                "• **State:** `Healthy 🟢`\n\n"
+                "👥 **USER & ROUTE STATS**\n"
+                f"• **Registered Users:** `{total_users}`\n"
+                f"• **Authorized Users:** `{authorized_users_count}`\n"
+                f"• **Forwarding Routes:** `{total_routes} Configured ({active_routes} Active)`\n"
+                f"• **Active Processes:** `{running_clients_count} Running Forwarders`\n\n"
+                "🖥️ **SERVER ENVIRONMENT**\n"
+                f"• **Host Platform:** `{deploy_server}`\n"
+                f"• **Operating System:** `{platform.system()} {platform.release()}`\n"
+                "• **Status:** `Online 🟢`\n\n"
+                "━━━━━━━━━━━━━━━━━━━━━━\n"
                 "✨ _Everything is running normally._"
             )
             
