@@ -9,6 +9,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     telegram_id = Column(BigInteger, unique=True, nullable=False)
     username = Column(String, nullable=True)
+    is_authorized = Column(Boolean, default=False, nullable=False)
 
     accounts = relationship("Account", back_populates="user", cascade="all, delete-orphan")
     sources = relationship("Source", back_populates="user", cascade="all, delete-orphan")

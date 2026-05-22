@@ -22,20 +22,52 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 def init_db():
     Base.metadata.create_all(bind=engine)
+    
+    # Auto-migration: check if is_authorized column exists
+    from sqlalchemy import inspect, text
+    inspector = inspect(engine)
+    try:
+        columns = [c['name'] for c in inspector.get_columns('users')]
+        if 'is_authorized' not in columns:
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN is_authorized BOOLEAN DEFAULT FALSE"))
+                conn.commit()
+            print("[Database] Auto-migration: added column 'is_authorized' to users table.")
+    except Exception as e:
+        print(f"[Database] Auto-migration error: {e}")
 
 def get_session():
     return SessionLocal()
 
 # ─── USER ────────────────────────────────────────────────────────────────────
 
-def get_or_create_user(session, telegram_id: int, username: str = None) -> User:
+def is_user_authorized(session, telegram_id: int) -> bool:
+    import config
+    if config.ADMIN_USER_ID != 0 and telegram_id == config.ADMIN_USER_ID:
+        return True
     user = session.query(User).filter(User.telegram_id == telegram_id).first()
+    return user is not None and user.is_authorized
+
+def get_all_users(session):
+    return session.query(User).all()
+
+def get_or_create_user(session, telegram_id: int, username: str = None) -> User:
+    import config
+    user = session.query(User).filter(User.telegram_id == telegram_id).first()
+    is_admin = (config.ADMIN_USER_ID != 0 and telegram_id == config.ADMIN_USER_ID)
     if not user:
-        user = User(telegram_id=telegram_id, username=username)
+        user = User(telegram_id=telegram_id, username=username, is_authorized=is_admin)
         session.add(user)
         session.commit()
         session.refresh(user)
+    else:
+        # If the user is the admin but is not authorized in DB, auto-authorize them
+        if is_admin and not user.is_authorized:
+            user.is_authorized = True
+            session.commit()
+            session.refresh(user)
     return user
+
 
 def get_user_by_telegram_id(session, telegram_id: int) -> User:
     return session.query(User).filter(User.telegram_id == telegram_id).first()

@@ -13,6 +13,10 @@ STATE_ADD_WHITELIST_WORD  = "add_whitelist_word"
 STATE_ADD_BLACKLIST_WORD  = "add_blacklist_word"
 STATE_CUSTOM_CAPTION      = "add_custom_caption"
 STATE_ADD_REMOVE_WORD     = "add_remove_word"
+STATE_ADMIN_ADD_AUTH      = "admin_add_auth"
+STATE_ADMIN_REVOKE_AUTH   = "admin_revoke_auth"
+STATE_ADMIN_BROADCAST     = "admin_broadcast"
+
 
 # In-memory store: { telegram_user_id: {"state": STATE_*, "data": {...}} }
 _user_states: dict = {}

@@ -10,19 +10,41 @@ def _check(val):
 
 # ─── MAIN MENU ────────────────────────────────────────────────────────────────
 
-def main_menu():
-    return InlineKeyboardMarkup([
+def main_menu(is_admin: bool = False):
+    buttons = [
         [InlineKeyboardButton("📥 Source Channels",       callback_data="manage_sources"),
          InlineKeyboardButton("📤 Destination Channels",  callback_data="manage_destinations")],
         [InlineKeyboardButton("🤖 Bots / Userbots",       callback_data="manage_accounts"),
-         InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")],
-        [InlineKeyboardButton("🔙 Back to Welcome Menu", callback_data="welcome_menu")]
-    ])
+         InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")]
+    ]
+    if is_admin:
+        buttons.append([
+            InlineKeyboardButton("📊 Status", callback_data="bot_status"),
+            InlineKeyboardButton("👥 Admin Access", callback_data="admin_access"),
+            InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")
+        ])
+    buttons.append([InlineKeyboardButton("🔙 Back to Welcome Menu", callback_data="welcome_menu")])
+    return InlineKeyboardMarkup(buttons)
 
 def welcome_keyboard():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("⚙️ Settings Menu", callback_data="main_menu")]
     ])
+
+def admin_access_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("➕ Authorize User ID", callback_data="admin_add_auth"),
+         InlineKeyboardButton("➖ Revoke User ID",    callback_data="admin_revoke_auth")],
+        _back("main_menu")
+    ])
+
+def contact_admin_keyboard():
+    import config
+    url = f"https://t.me/{config.ADMIN_USERNAME}"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 Contact Admin", url=url)]
+    ])
+
 
 # ─── SOURCES ──────────────────────────────────────────────────────────────────
 

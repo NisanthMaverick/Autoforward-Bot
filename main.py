@@ -6,7 +6,7 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 from pyrogram import Client, filters
-from database.crud import init_db, get_session, get_or_create_user
+from database.crud import init_db, get_session, get_or_create_user, is_user_authorized
 from ui.keyboards import main_menu, welcome_keyboard
 from ui.callbacks import handle_callback_query, handle_user_message, WELCOME_TEXT, SETTINGS_TEXT
 import state_manager as sm
@@ -30,16 +30,21 @@ app = Client(
 @app.on_message(filters.command("start") & filters.private)
 async def start_command(client, message):
     user_id = message.from_user.id
-
-    if config.ADMIN_USER_ID != 0 and user_id != config.ADMIN_USER_ID:
-        await message.reply("You are not authorized to use this bot.")
-        return
-
     db_session = get_session()
     try:
         get_or_create_user(db_session, user_id, message.from_user.username)
+        authorized = is_user_authorized(db_session, user_id)
     finally:
         db_session.close()
+
+    if not authorized:
+        from ui.keyboards import contact_admin_keyboard
+        await message.reply(
+            "⚠️ **Access Denied**\n\n"
+            "You are not authorized to use this bot. Please contact the admin to request access.",
+            reply_markup=contact_admin_keyboard()
+        )
+        return
 
     await message.reply(
         WELCOME_TEXT,
@@ -50,25 +55,64 @@ async def start_command(client, message):
 @app.on_message(filters.command("settings") & filters.private)
 async def settings_command(client, message):
     user_id = message.from_user.id
-
-    if config.ADMIN_USER_ID != 0 and user_id != config.ADMIN_USER_ID:
-        await message.reply("You are not authorized to use this bot.")
-        return
-
     db_session = get_session()
     try:
         get_or_create_user(db_session, user_id, message.from_user.username)
+        authorized = is_user_authorized(db_session, user_id)
     finally:
         db_session.close()
 
+    if not authorized:
+        from ui.keyboards import contact_admin_keyboard
+        await message.reply(
+            "⚠️ **Access Denied**\n\n"
+            "You are not authorized to use this bot. Please contact the admin to request access.",
+            reply_markup=contact_admin_keyboard()
+        )
+        return
+
+    is_adm = (user_id == config.ADMIN_USER_ID)
     await message.reply(
         SETTINGS_TEXT,
-        reply_markup=main_menu(),
+        reply_markup=main_menu(is_admin=is_adm),
     )
+
+
+@app.on_message(filters.command("id") & filters.private)
+async def id_command(client, message):
+    user = message.from_user
+    username_text = f"@{user.username}" if user.username else "None"
+    last_name_text = f" {user.last_name}" if user.last_name else ""
+    full_name = f"{user.first_name}{last_name_text}"
+    
+    text = (
+        "👤 **Your Telegram Profile Details**\n\n"
+        f"• **Name:** {full_name}\n"
+        f"• **Username:** {username_text}\n"
+        f"• **User ID:** `{user.id}`\n\n"
+        "💡 _Tap on your User ID to copy it._"
+    )
+    await message.reply(text)
 
 
 @app.on_message(filters.command("cancel") & filters.private)
 async def cancel_command(client, message):
+    user_id = message.from_user.id
+    db_session = get_session()
+    try:
+        authorized = is_user_authorized(db_session, user_id)
+    finally:
+        db_session.close()
+
+    if not authorized:
+        from ui.keyboards import contact_admin_keyboard
+        await message.reply(
+            "⚠️ **Access Denied**\n\n"
+            "You are not authorized to use this bot. Please contact the admin to request access.",
+            reply_markup=contact_admin_keyboard()
+        )
+        return
+
     await handle_user_message(client, message)
 
 
@@ -83,9 +127,25 @@ async def callback_query_handler(client, callback_query):
 
 @app.on_message(
     filters.private
-    & ~filters.command(["start", "cancel", "settings"])
+    & ~filters.command(["start", "cancel", "settings", "id"])
 )
 async def message_handler(client, message):
+    user_id = message.from_user.id
+    db_session = get_session()
+    try:
+        authorized = is_user_authorized(db_session, user_id)
+    finally:
+        db_session.close()
+
+    if not authorized:
+        from ui.keyboards import contact_admin_keyboard
+        await message.reply(
+            "⚠️ **Access Denied**\n\n"
+            "You are not authorized to use this bot. Please contact the admin to request access.",
+            reply_markup=contact_admin_keyboard()
+        )
+        return
+
     await handle_user_message(client, message)
 
 

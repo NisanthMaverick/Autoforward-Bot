@@ -26,6 +26,7 @@ from database.crud import (
     get_mapping_source_ids, get_mapping_dest_ids,
     toggle_filter_field, update_whitelist, update_blacklist,
     toggle_doc_type, get_filter, update_remove_words,
+    is_user_authorized, get_all_users,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
@@ -36,13 +37,20 @@ from ui.keyboards import (
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
     caption_settings_menu, remove_words_menu,
+    admin_access_menu, contact_admin_keyboard,
 )
+
 
 
 # ─── HELPERS ──────────────────────────────────────────────────────────────────
 
 def _is_authorized(user_id: int) -> bool:
-    return config.ADMIN_USER_ID == 0 or user_id == config.ADMIN_USER_ID
+    db = get_session()
+    try:
+        return is_user_authorized(db, user_id)
+    finally:
+        db.close()
+
 
 
 def _format_mapping_text(mapping) -> str:
@@ -156,9 +164,10 @@ async def _handle_callback_query(client, callback_query):
         # ── MAIN MENU ──────────────────────────────────────────────────────────
         if data == "main_menu":
             sm.clear_state(user_id)
+            is_adm = (user_id == config.ADMIN_USER_ID)
             await callback_query.message.edit_text(
                 SETTINGS_TEXT,
-                reply_markup=main_menu()
+                reply_markup=main_menu(is_admin=is_adm)
             )
 
         elif data == "welcome_menu":
@@ -167,6 +176,128 @@ async def _handle_callback_query(client, callback_query):
                 WELCOME_TEXT,
                 reply_markup=welcome_keyboard()
             )
+
+        # ── ADMIN FUNCTIONS ───────────────────────────────────────────────────
+        elif data == "bot_status":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can view status.", show_alert=True)
+                return
+            
+            from database.models import User, Mapping
+            
+            db_type = "SQLite" if config.DATABASE_URL.startswith("sqlite") else "PostgreSQL"
+            db_host = "Local File"
+            if not config.DATABASE_URL.startswith("sqlite"):
+                try:
+                    from urllib.parse import urlparse
+                    parsed = urlparse(config.DATABASE_URL)
+                    db_host = f"{parsed.hostname}:{parsed.port or 5432} / {parsed.path.lstrip('/')}"
+                except:
+                    db_host = "PostgreSQL Remote Host"
+            else:
+                try:
+                    db_host = config.DATABASE_URL.split("///")[-1]
+                except:
+                    db_host = "autoforward.db"
+
+            total_users = len(get_all_users(db))
+            authorized_users_count = db.query(User).filter(User.is_authorized == True).count()
+            total_routes = len(get_user_mappings(db, db_user.id))
+            active_routes = db.query(Mapping).filter(Mapping.is_active == True).count()
+            
+            from clients_manager import _active_clients
+            running_clients_count = len(_active_clients)
+            
+            import os
+            import platform
+            if "RENDER" in os.environ:
+                deploy_server = "Render Cloud"
+            else:
+                deploy_server = f"Self-Hosted ({platform.system()})"
+                
+            status_text = (
+                "📊 **SYSTEM STATUS REPORT**\n\n"
+                f"🗄️ **Database Type:** `{db_type}`\n"
+                f"🔌 **Database Host:** `{db_host}`\n"
+                f"👥 **Total Registered Users:** `{total_users}`\n"
+                f"🔑 **Total Authorized Users:** `{authorized_users_count}`\n"
+                f"🔄 **Configured Routes:** `{total_routes}`\n"
+                f"🟢 **Active Routes Count:** `{active_routes}`\n"
+                f"⚡ **Running Forwarders:** `{running_clients_count}`\n"
+                f"🖥️ **Deploy Server:** `{deploy_server}`\n"
+                f"🌍 **Server OS:** `{platform.system()} {platform.release()}`\n\n"
+                "✨ _Everything is running normally._"
+            )
+            
+            await callback_query.message.edit_text(
+                status_text,
+                reply_markup=InlineKeyboardMarkup([_back("main_menu")])
+            )
+
+        elif data == "admin_access":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can access this panel.", show_alert=True)
+                return
+            
+            users = get_all_users(db)
+            auth_list = []
+            for u in users:
+                if u.is_authorized:
+                    username_display = f"@{u.username}" if u.username else "No Username"
+                    role = " (Admin)" if u.telegram_id == config.ADMIN_USER_ID else ""
+                    auth_list.append(f"• `{u.telegram_id}` — {username_display}{role}")
+            
+            auth_list_str = "\n".join(auth_list) if auth_list else "_No users authorized yet._"
+            
+            await callback_query.message.edit_text(
+                "👥 **Admin User Access Panel**\n\n"
+                "Here is the list of currently authorized users who can configure the bot:\n\n"
+                f"{auth_list_str}\n\n"
+                "Choose an action below to manage access:",
+                reply_markup=admin_access_menu()
+            )
+
+        elif data == "admin_add_auth":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Unauthorized", show_alert=True)
+                return
+            sm.set_state(user_id, sm.STATE_ADMIN_ADD_AUTH, {
+                "prompt_msg_id": callback_query.message.id
+            })
+            await callback_query.message.edit_text(
+                "👥 **Authorize New User**\n\n"
+                "Please send me the **Telegram User ID** (a number) of the user you want to authorize.\n\n"
+                "💡 _The user can get their Telegram ID by sending the /id command to this bot._\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data == "admin_revoke_auth":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Unauthorized", show_alert=True)
+                return
+            sm.set_state(user_id, sm.STATE_ADMIN_REVOKE_AUTH, {
+                "prompt_msg_id": callback_query.message.id
+            })
+            await callback_query.message.edit_text(
+                "👥 **Revoke User Authorization**\n\n"
+                "Please send me the **Telegram User ID** (a number) of the user whose access you want to revoke.\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data == "broadcast_message":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can broadcast.", show_alert=True)
+                return
+            sm.set_state(user_id, sm.STATE_ADMIN_BROADCAST, {
+                "prompt_msg_id": callback_query.message.id
+            })
+            await callback_query.message.edit_text(
+                "📢 **Broadcast Message**\n\n"
+                "Please send the message you want to broadcast to **all users** in the database.\n"
+                "You can send text, formatting, links, photos, videos, or files. The bot will clone it exactly.\n\n"
+                "Send /cancel to go back."
+            )
+
 
         # ── SOURCES ────────────────────────────────────────────────────────────
         elif data == "manage_sources":
@@ -1083,6 +1214,35 @@ async def handle_user_message(client, message):
                         reply_markup=manage_mappings_menu(mappings)
                     )
                     return
+
+                elif state in (sm.STATE_ADMIN_ADD_AUTH, sm.STATE_ADMIN_REVOKE_AUTH):
+                    users = get_all_users(db)
+                    auth_list = []
+                    for u in users:
+                        if u.is_authorized:
+                            username_display = f"@{u.username}" if u.username else "No Username"
+                            role = " (Admin)" if u.telegram_id == config.ADMIN_USER_ID else ""
+                            auth_list.append(f"• `{u.telegram_id}` — {username_display}{role}")
+                    
+                    auth_list_str = "\n".join(auth_list) if auth_list else "_No users authorized yet._"
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
+                        "❌ Cancelled.\n\n"
+                        "👥 **Admin User Access Panel**\n\n"
+                        f"{auth_list_str}\n\n"
+                        "Choose an action below to manage access:",
+                        reply_markup=admin_access_menu()
+                    )
+                    return
+
+                elif state == sm.STATE_ADMIN_BROADCAST:
+                    is_adm = (user_id == config.ADMIN_USER_ID)
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
+                        "❌ Cancelled. Returning to configuration menu.",
+                        reply_markup=main_menu(is_admin=is_adm)
+                    )
+                    return
         except Exception as e:
             print(f"[Cancel Command Error] state={state} error={e}")
         finally:
@@ -1092,8 +1252,10 @@ async def handle_user_message(client, message):
             await message.delete()
         except Exception:
             pass
-        await client.send_message(message.chat.id, "Cancelled. Returning to main menu.", reply_markup=main_menu())
+        is_adm = (user_id == config.ADMIN_USER_ID)
+        await client.send_message(message.chat.id, "Cancelled. Returning to main menu.", reply_markup=main_menu(is_admin=is_adm))
         return
+
 
     db = get_session()
     try:
@@ -1325,6 +1487,154 @@ async def handle_user_message(client, message):
                 + word_display,
                 reply_markup=remove_words_menu(mapping_id, words)
             )
+
+        # ─── ADMIN ADD AUTH ────────────────────────────────────────────────────────
+        elif state == sm.STATE_ADMIN_ADD_AUTH:
+            if user_id != config.ADMIN_USER_ID:
+                sm.clear_state(user_id)
+                return
+            
+            target_id_str = text.strip()
+            if not target_id_str.isdigit():
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Invalid User ID. Please send a numeric Telegram User ID.\n\n"
+                    "Try again or send /cancel."
+                )
+                return
+            
+            target_id = int(target_id_str)
+            from database.models import User
+            target_user = db.query(User).filter(User.telegram_id == target_id).first()
+            if not target_user:
+                target_user = User(telegram_id=target_id, is_authorized=True)
+                db.add(target_user)
+            else:
+                target_user.is_authorized = True
+            db.commit()
+            
+            sm.clear_state(user_id)
+            
+            users = get_all_users(db)
+            auth_list = []
+            for u in users:
+                if u.is_authorized:
+                    username_display = f"@{u.username}" if u.username else "No Username"
+                    role = " (Admin)" if u.telegram_id == config.ADMIN_USER_ID else ""
+                    auth_list.append(f"• `{u.telegram_id}` — {username_display}{role}")
+            
+            auth_list_str = "\n".join(auth_list)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ **Success!** User `{target_id}` is now authorized.\n\n"
+                "👥 **Admin User Access Panel**\n\n"
+                f"{auth_list_str}\n\n"
+                "Choose an action below to manage access:",
+                reply_markup=admin_access_menu()
+            )
+
+        # ─── ADMIN REVOKE AUTH ─────────────────────────────────────────────────────
+        elif state == sm.STATE_ADMIN_REVOKE_AUTH:
+            if user_id != config.ADMIN_USER_ID:
+                sm.clear_state(user_id)
+                return
+            
+            target_id_str = text.strip()
+            if not target_id_str.isdigit():
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Invalid User ID. Please send a numeric Telegram User ID.\n\n"
+                    "Try again or send /cancel."
+                )
+                return
+            
+            target_id = int(target_id_str)
+            if target_id == config.ADMIN_USER_ID:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "❌ You cannot revoke your own admin authorization!\n\n"
+                    "Try a different User ID or send /cancel."
+                )
+                return
+                
+            from database.models import User
+            target_user = db.query(User).filter(User.telegram_id == target_id).first()
+            if target_user:
+                target_user.is_authorized = False
+                db.commit()
+                msg = f"✅ **Success!** Authorization revoked for User `{target_id}`."
+            else:
+                msg = f"⚠️ User `{target_id}` was not found in the database, but access is blocked."
+            
+            sm.clear_state(user_id)
+            
+            users = get_all_users(db)
+            auth_list = []
+            for u in users:
+                if u.is_authorized:
+                    username_display = f"@{u.username}" if u.username else "No Username"
+                    role = " (Admin)" if u.telegram_id == config.ADMIN_USER_ID else ""
+                    auth_list.append(f"• `{u.telegram_id}` — {username_display}{role}")
+            
+            auth_list_str = "\n".join(auth_list) if auth_list else "_No users authorized yet._"
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"{msg}\n\n"
+                "👥 **Admin User Access Panel**\n\n"
+                f"{auth_list_str}\n\n"
+                "Choose an action below to manage access:",
+                reply_markup=admin_access_menu()
+            )
+
+        # ─── ADMIN BROADCAST ───────────────────────────────────────────────────────
+        elif state == sm.STATE_ADMIN_BROADCAST:
+            if user_id != config.ADMIN_USER_ID:
+                sm.clear_state(user_id)
+                return
+            
+            sm.clear_state(user_id)
+            
+            status_msg = await client.send_message(
+                chat_id=message.chat.id,
+                text="📢 **Starting broadcast...**\nPreparing to send message to all registered users."
+            )
+            
+            users = get_all_users(db)
+            success_count = 0
+            fail_count = 0
+            
+            for u in users:
+                try:
+                    await client.copy_message(
+                        chat_id=u.telegram_id,
+                        from_chat_id=message.chat.id,
+                        message_id=message.id
+                    )
+                    success_count += 1
+                except Exception as ex:
+                    print(f"[Broadcast] Failed to send message to {u.telegram_id}: {ex}")
+                    fail_count += 1
+            
+            await status_msg.edit_text(
+                f"📢 **Broadcast Completed!**\n\n"
+                f"• Successful: `{success_count}`\n"
+                f"• Failed: `{fail_count}`\n\n"
+                f"Total targeted users: `{len(users)}`"
+            )
+            
+            is_adm = (user_id == config.ADMIN_USER_ID)
+            await client.send_message(
+                chat_id=message.chat.id,
+                text=SETTINGS_TEXT,
+                reply_markup=main_menu(is_admin=is_adm)
+            )
+            
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            return
+
 
 
     except Exception as e:
