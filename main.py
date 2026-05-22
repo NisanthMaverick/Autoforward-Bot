@@ -79,7 +79,28 @@ async def message_handler(client, message):
     await handle_user_message(client, message)
 
 
+import os
+from aiohttp import web
+
+async def handle_ping(request):
+    return web.Response(text="Bot is running!")
+
+async def start_dummy_server():
+    app = web.Application()
+    app.router.add_get('/', handle_ping)
+    app.router.add_get('/health', handle_ping)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, '0.0.0.0', port)
+    await site.start()
+    print(f"[BOT] Dummy web server listening on port {port}")
+
+
 async def main():
+    # Start the dummy web server for Render
+    asyncio.create_task(start_dummy_server())
+    
     await app.start()
     print("[BOT] Master Bot Started.")
 
