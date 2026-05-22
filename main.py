@@ -27,8 +27,10 @@ app = Client(
 )
 
 
-@app.on_message(filters.command("start") & filters.private)
+@app.on_message(filters.command("start") & filters.private & filters.incoming)
 async def start_command(client, message):
+    if not message.from_user:
+        return
     user_id = message.from_user.id
     db_session = get_session()
     try:
@@ -52,8 +54,10 @@ async def start_command(client, message):
     )
 
 
-@app.on_message(filters.command("settings") & filters.private)
+@app.on_message(filters.command("settings") & filters.private & filters.incoming)
 async def settings_command(client, message):
+    if not message.from_user:
+        return
     user_id = message.from_user.id
     db_session = get_session()
     try:
@@ -78,8 +82,10 @@ async def settings_command(client, message):
     )
 
 
-@app.on_message(filters.command("id") & filters.private)
+@app.on_message(filters.command("id") & filters.private & filters.incoming)
 async def id_command(client, message):
+    if not message.from_user:
+        return
     user = message.from_user
     username_text = f"@{user.username}" if user.username else "None"
     last_name_text = f" {user.last_name}" if user.last_name else ""
@@ -95,8 +101,10 @@ async def id_command(client, message):
     await message.reply(text)
 
 
-@app.on_message(filters.command("cancel") & filters.private)
+@app.on_message(filters.command("cancel") & filters.private & filters.incoming)
 async def cancel_command(client, message):
+    if not message.from_user:
+        return
     user_id = message.from_user.id
     db_session = get_session()
     try:
@@ -127,9 +135,12 @@ async def callback_query_handler(client, callback_query):
 
 @app.on_message(
     filters.private
+    & filters.incoming
     & ~filters.command(["start", "cancel", "settings", "id"])
 )
 async def message_handler(client, message):
+    if not message.from_user:
+        return
     user_id = message.from_user.id
     db_session = get_session()
     try:
