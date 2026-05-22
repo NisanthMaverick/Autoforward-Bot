@@ -179,7 +179,10 @@ async def _handle_callback_query(client, callback_query):
             )
 
         elif data == "add_source":
-            sm.set_state(user_id, sm.STATE_ADD_SOURCE, {"db_user_id": db_user.id})
+            sm.set_state(user_id, sm.STATE_ADD_SOURCE, {
+                "db_user_id": db_user.id,
+                "prompt_msg_id": callback_query.message.id
+            })
             await callback_query.message.edit_text(
                 "**Add Source Channel**\n\n"
                 "**Forward any message** from the source channel to me here.\n\n"
@@ -228,7 +231,10 @@ async def _handle_callback_query(client, callback_query):
             )
 
         elif data == "add_destination":
-            sm.set_state(user_id, sm.STATE_ADD_DEST, {"db_user_id": db_user.id})
+            sm.set_state(user_id, sm.STATE_ADD_DEST, {
+                "db_user_id": db_user.id,
+                "prompt_msg_id": callback_query.message.id
+            })
             await callback_query.message.edit_text(
                 "**Add Destination Channel**\n\n"
                 "**Forward any message** from the destination channel to me here.\n\n"
@@ -277,7 +283,10 @@ async def _handle_callback_query(client, callback_query):
             )
 
         elif data == "add_account_bot":
-            sm.set_state(user_id, sm.STATE_ADD_BOT_TOKEN, {"db_user_id": db_user.id})
+            sm.set_state(user_id, sm.STATE_ADD_BOT_TOKEN, {
+                "db_user_id": db_user.id,
+                "prompt_msg_id": callback_query.message.id
+            })
             await callback_query.message.edit_text(
                 "**Add Forwarding Bot**\n\n"
                 "Send me the **Bot Token** of the bot that will do the forwarding.\n"
@@ -290,7 +299,10 @@ async def _handle_callback_query(client, callback_query):
             )
 
         elif data == "add_account_user":
-            sm.set_state(user_id, sm.STATE_ADD_USERBOT_SESSION, {"db_user_id": db_user.id})
+            sm.set_state(user_id, sm.STATE_ADD_USERBOT_SESSION, {
+                "db_user_id": db_user.id,
+                "prompt_msg_id": callback_query.message.id
+            })
             await callback_query.message.edit_text(
                 "**Add Userbot Session**\n\n"
                 "Send me the **Pyrogram session string** for the userbot.\n"
@@ -389,7 +401,10 @@ async def _handle_callback_query(client, callback_query):
             )
 
         elif data == "create_mapping":
-            sm.set_state(user_id, sm.STATE_CREATE_MAPPING, {"db_user_id": db_user.id})
+            sm.set_state(user_id, sm.STATE_CREATE_MAPPING, {
+                "db_user_id": db_user.id,
+                "prompt_msg_id": callback_query.message.id
+            })
             await callback_query.message.edit_text(
                 "**Create New Route Config**\n\n"
                 "Send me a **name** for this route.\n"
@@ -630,9 +645,12 @@ async def _handle_callback_query(client, callback_query):
             f = get_filter(db, mapping_id)
             current = f.custom_caption if f.custom_caption else "None (Keep Original)"
             
-            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {"mapping_id": mapping_id})
+            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id
+            })
             
-            await callback_query.message.reply(
+            await callback_query.message.edit_text(
                 f"**Set Custom Caption**\n\n"
                 f"Currently: `{current}`\n\n"
                 f"Send me your custom caption format. You can use these placeholders:\n"
@@ -701,9 +719,12 @@ async def _handle_callback_query(client, callback_query):
             f = get_filter(db, mapping_id)
             current = f.custom_caption if f.custom_caption else "Keep Original"
             
-            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {"mapping_id": mapping_id})
+            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id
+            })
             
-            await callback_query.message.reply(
+            await callback_query.message.edit_text(
                 f"✍️ **Set Custom Caption**\n\n"
                 f"Currently: `{current}`\n\n"
                 f"Send me your custom caption format. You can use these placeholders:\n"
@@ -729,7 +750,10 @@ async def _handle_callback_query(client, callback_query):
 
         elif data.startswith("cs_word_add_"):
             mapping_id = int(data.split("_")[3])
-            sm.set_state(user_id, sm.STATE_ADD_REMOVE_WORD, {"mapping_id": mapping_id})
+            sm.set_state(user_id, sm.STATE_ADD_REMOVE_WORD, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id
+            })
             f = get_filter(db, mapping_id)
             existing = list(f.remove_words or [])
             word_display = _format_word_list(existing)
@@ -801,7 +825,11 @@ async def _handle_callback_query(client, callback_query):
             mapping_id = int(parts[4])
             state      = (sm.STATE_ADD_WHITELIST_WORD if list_type == "white"
                           else sm.STATE_ADD_BLACKLIST_WORD)
-            sm.set_state(user_id, state, {"mapping_id": mapping_id, "list_type": list_type})
+            sm.set_state(user_id, state, {
+                "mapping_id": mapping_id,
+                "list_type": list_type,
+                "prompt_msg_id": callback_query.message.id
+            })
             label = "whitelist" if list_type == "white" else "blacklist"
             # Show existing words so user can copy and append
             f = get_filter(db, mapping_id)
@@ -945,6 +973,32 @@ async def _handle_callback_query(client, callback_query):
 
 # ─── UNIFIED MESSAGE HANDLER ───────────────────────────────────────────────────
 
+async def _respond_or_edit(client, chat_id: int, message, state_data: dict, text: str, reply_markup=None):
+    """
+    Tries to delete the user's message and edit the original prompt message.
+    Falls back to sending a new message if editing fails or prompt_msg_id is missing.
+    """
+    try:
+        await message.delete()
+    except Exception as e:
+        print(f"[respond_or_edit] Failed to delete user message: {e}")
+
+    prompt_msg_id = state_data.get("prompt_msg_id") if state_data else None
+    if prompt_msg_id:
+        try:
+            await client.edit_message_text(
+                chat_id=chat_id,
+                message_id=prompt_msg_id,
+                text=text,
+                reply_markup=reply_markup
+            )
+            return
+        except Exception as e:
+            print(f"[respond_or_edit] Failed to edit prompt message {prompt_msg_id}: {e}")
+
+    await client.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+
+
 async def handle_user_message(client, message):
     """
     Handles ALL incoming private messages when the user is in a flow:
@@ -977,7 +1031,8 @@ async def handle_user_message(client, message):
                     mapping_id = state_data.get("mapping_id")
                     mapping = get_mapping(db, mapping_id)
                     if mapping:
-                        await message.reply(
+                        await _respond_or_edit(
+                            client, message.chat.id, message, state_data,
                             f"❌ Cancelled. Returning to Caption Settings.",
                             reply_markup=caption_settings_menu(mapping_id, mapping.filters)
                         )
@@ -987,7 +1042,8 @@ async def handle_user_message(client, message):
                     mapping_id = state_data.get("mapping_id")
                     mapping = get_mapping(db, mapping_id)
                     if mapping:
-                        await message.reply(
+                        await _respond_or_edit(
+                            client, message.chat.id, message, state_data,
                             f"❌ Cancelled. Returning to route configuration:\n\n{_format_mapping_text(mapping)}",
                             reply_markup=edit_mapping_menu(mapping)
                         )
@@ -995,7 +1051,8 @@ async def handle_user_message(client, message):
                 
                 elif state == sm.STATE_ADD_SOURCE:
                     sources = get_user_sources(db, db_user.id)
-                    await message.reply(
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
                         f"❌ Cancelled.\n\n**Source Channels** — {len(sources)} added",
                         reply_markup=manage_sources_menu(sources)
                     )
@@ -1003,7 +1060,8 @@ async def handle_user_message(client, message):
                 
                 elif state == sm.STATE_ADD_DEST:
                     dests = get_user_destinations(db, db_user.id)
-                    await message.reply(
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
                         f"❌ Cancelled.\n\n**Destination Channels** — {len(dests)} added",
                         reply_markup=manage_destinations_menu(dests)
                     )
@@ -1011,7 +1069,8 @@ async def handle_user_message(client, message):
                 
                 elif state in (sm.STATE_ADD_BOT_TOKEN, sm.STATE_ADD_USERBOT_SESSION):
                     accounts = get_user_accounts(db, db_user.id)
-                    await message.reply(
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
                         f"❌ Cancelled.\n\n**Bots / Userbots** — {len(accounts)} connected",
                         reply_markup=manage_accounts_menu(accounts)
                     )
@@ -1019,7 +1078,8 @@ async def handle_user_message(client, message):
                 
                 elif state == sm.STATE_CREATE_MAPPING:
                     mappings = get_user_mappings(db, db_user.id)
-                    await message.reply(
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
                         f"❌ Cancelled.\n\n**Route Configurations** — {len(mappings)} created",
                         reply_markup=manage_mappings_menu(mappings)
                     )
@@ -1029,7 +1089,11 @@ async def handle_user_message(client, message):
         finally:
             db.close()
 
-        await message.reply("Cancelled. Returning to main menu.", reply_markup=main_menu())
+        try:
+            await message.delete()
+        except Exception:
+            pass
+        await client.send_message(message.chat.id, "Cancelled. Returning to main menu.", reply_markup=main_menu())
         return
 
     db = get_session()
@@ -1044,7 +1108,8 @@ async def handle_user_message(client, message):
         if state == sm.STATE_ADD_SOURCE:
             chat_id, title = _extract_forward_chat(message)
             if chat_id is None:
-                await message.reply(
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
                     "Please **forward a message** from the source channel to me.\n"
                     "Do not type anything — just forward a message directly.\n\n"
                     "Send /cancel to go back."
@@ -1053,7 +1118,8 @@ async def handle_user_message(client, message):
             add_source(db, db_user.id, chat_id, title)
             sm.clear_state(user_id)
             sources = get_user_sources(db, db_user.id)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Source added: **{title}**\n`{chat_id}`\n\n"
                 f"You now have **{len(sources)}** source(s).",
                 reply_markup=manage_sources_menu(sources)
@@ -1063,7 +1129,8 @@ async def handle_user_message(client, message):
         elif state == sm.STATE_ADD_DEST:
             chat_id, title = _extract_forward_chat(message)
             if chat_id is None:
-                await message.reply(
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
                     "Please **forward a message** from the destination channel to me.\n"
                     "Do not type anything — just forward a message directly.\n\n"
                     "Send /cancel to go back."
@@ -1072,7 +1139,8 @@ async def handle_user_message(client, message):
             add_destination(db, db_user.id, chat_id, title)
             sm.clear_state(user_id)
             dests = get_user_destinations(db, db_user.id)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Destination added: **{title}**\n`{chat_id}`\n\n"
                 f"You now have **{len(dests)}** destination(s).",
                 reply_markup=manage_destinations_menu(dests)
@@ -1082,7 +1150,8 @@ async def handle_user_message(client, message):
         elif state == sm.STATE_ADD_BOT_TOKEN:
             token = text.strip()
             if ":" not in token or len(token) < 30:
-                await message.reply(
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
                     "That doesn't look like a valid bot token.\n"
                     "Format: `1234567890:AAHxxxxxxxxxxxxxxxx`\n\n"
                     "Try again or send /cancel."
@@ -1091,7 +1160,8 @@ async def handle_user_message(client, message):
             # Validate via HTTP API — does NOT start the bot, no startup message sent
             bot_name = await _validate_bot_token(token)
             if not bot_name:
-                await message.reply(
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
                     "Could not verify that bot token. Make sure it is correct.\n\n"
                     "Try again or send /cancel."
                 )
@@ -1099,7 +1169,8 @@ async def handle_user_message(client, message):
             add_account(db, db_user.id, bot_name, token, is_bot=True)
             sm.clear_state(user_id)
             accounts = get_user_accounts(db, db_user.id)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Bot added: **{bot_name}**\n\n"
                 f"You now have **{len(accounts)}** account(s).",
                 reply_markup=manage_accounts_menu(accounts)
@@ -1109,7 +1180,8 @@ async def handle_user_message(client, message):
         elif state == sm.STATE_ADD_USERBOT_SESSION:
             session_string = text.strip()
             if len(session_string) < 100:
-                await message.reply(
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
                     "That doesn't look like a valid Pyrogram session string.\n\n"
                     "Try again or send /cancel."
                 )
@@ -1117,7 +1189,8 @@ async def handle_user_message(client, message):
             add_account(db, db_user.id, "Userbot", session_string, is_bot=False)
             sm.clear_state(user_id)
             accounts = get_user_accounts(db, db_user.id)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Userbot session added.\n\nYou now have **{len(accounts)}** account(s).",
                 reply_markup=manage_accounts_menu(accounts)
             )
@@ -1126,12 +1199,16 @@ async def handle_user_message(client, message):
         elif state == sm.STATE_CREATE_MAPPING:
             name = text.strip()
             if not name:
-                await message.reply("Name cannot be empty. Try again or send /cancel.")
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "Name cannot be empty. Try again or send /cancel."
+                )
                 return
             mapping = create_mapping(db, db_user.id, name)
             sm.clear_state(user_id)
-            await message.reply(
-                f"Route **{name}** created! Now configure it:",
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"Route **{name}** created! Now configure it:\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
             )
 
@@ -1141,7 +1218,10 @@ async def handle_user_message(client, message):
             # Accept comma-separated list of words
             new_words = [w.strip().lower() for w in text.split(",") if w.strip()]
             if not new_words:
-                await message.reply("Please type at least one word. Try again or send /cancel.")
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "Please type at least one word. Try again or send /cancel."
+                )
                 return
             f = get_filter(db, mapping_id)
             words = list(f.whitelist_words or [])
@@ -1154,7 +1234,8 @@ async def handle_user_message(client, message):
             sm.clear_state(user_id)
             added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
             word_display = _format_word_list(words)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Added: {added_text}\n\n"
                 f"**Whitelist Words**\n\n"
                 f"Messages are forwarded ONLY if they contain at least one of these words.\n"
@@ -1169,7 +1250,10 @@ async def handle_user_message(client, message):
             # Accept comma-separated list of words
             new_words = [w.strip().lower() for w in text.split(",") if w.strip()]
             if not new_words:
-                await message.reply("Please type at least one word. Try again or send /cancel.")
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "Please type at least one word. Try again or send /cancel."
+                )
                 return
             f = get_filter(db, mapping_id)
             words = list(f.blacklist_words or [])
@@ -1182,7 +1266,8 @@ async def handle_user_message(client, message):
             sm.clear_state(user_id)
             added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
             word_display = _format_word_list(words)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Added: {added_text}\n\n"
                 f"**Blacklist Words**\n\n"
                 f"Messages containing ANY of these words will be blocked.\n\n"
@@ -1199,11 +1284,19 @@ async def handle_user_message(client, message):
             if new_caption.upper() == "CLEAR":
                 f.custom_caption = None
                 db.commit()
-                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=caption_settings_menu(mapping_id, f))
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "Custom caption cleared. Original captions will be used.",
+                    reply_markup=caption_settings_menu(mapping_id, f)
+                )
             else:
                 f.custom_caption = new_caption
                 db.commit()
-                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=caption_settings_menu(mapping_id, f))
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    f"Custom caption updated to:\n\n{new_caption}",
+                    reply_markup=caption_settings_menu(mapping_id, f)
+                )
             
             sm.clear_state(user_id)
 
@@ -1225,7 +1318,8 @@ async def handle_user_message(client, message):
             
             added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
             word_display = _format_word_list(words)
-            await message.reply(
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
                 f"Added to remove list: {added_text}\n\n"
                 f"**Remove Words**\n\n"
                 f"These words/phrases will be removed from forwarded messages:\n\n"

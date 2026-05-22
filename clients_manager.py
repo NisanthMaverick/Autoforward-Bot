@@ -246,13 +246,19 @@ async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
             label = dest.title or str(dest.chat_id)
             fixed_id = _fix_chat_id(dest.chat_id)
             try:
+                sources_str = ", ".join([f"**{sl.source.title}**" for sl in mapping.source_links]) if mapping.source_links else "None"
+                bot_display_name = account.name.lstrip('@')
+                bot_username = f"@{bot_display_name}" if account.is_bot else bot_display_name
+                
                 await client.send_message(
                     chat_id=fixed_id,
                     text=(
-                        f"⚡ **Auto-Forward Test Message**\n"
-                        f"Route: `{mapping.name}`\n"
-                        f"Role: **Destination Channel**\n"
-                        f"Status: Testing post permissions..."
+                        f"⚡ **Auto-Forward Test Connection**\n\n"
+                        f"This channel is successfully connected as a destination channel!\n\n"
+                        f"📂 **Route:** {mapping.name}\n"
+                        f"📥 **Source Channel(s):** {sources_str}\n"
+                        f"📤 **Destination Channel:** **{label}**\n"
+                        f"🤖 **Forwarding Client:** **{bot_username}**"
                     )
                 )
                 results["destinations"].append({

@@ -70,7 +70,8 @@ def manage_accounts_menu(accounts):
     buttons = []
     for a in accounts:
         kind = "🤖" if a.is_bot else "👤"
-        buttons.append([InlineKeyboardButton(f"{kind} {a.name}", callback_data=f"view_acc_{a.id}")])
+        display_name = a.name.lstrip('@') if a.is_bot else a.name
+        buttons.append([InlineKeyboardButton(f"{kind} {display_name}", callback_data=f"view_acc_{a.id}")])
     buttons.append([InlineKeyboardButton("➕ Add Bot Token",        callback_data="add_account_bot")])
     buttons.append([InlineKeyboardButton("➕ Add Userbot Session",  callback_data="add_account_user")])
     buttons.append(_back("main_menu"))
@@ -164,8 +165,9 @@ def select_account_menu(accounts, mapping_id: int, current_account_id=None):
     for a in accounts:
         kind    = "🤖" if a.is_bot else "👤"
         checked = "✅ " if a.id == current_account_id else ""
+        display_name = a.name.lstrip('@') if a.is_bot else a.name
         buttons.append([InlineKeyboardButton(
-            f"{checked}{kind} {a.name}", callback_data=f"set_macc_{a.id}_{mapping_id}"
+            f"{checked}{kind} {display_name}", callback_data=f"set_macc_{a.id}_{mapping_id}"
         )])
     if not accounts:
         buttons.append([InlineKeyboardButton("⚠️ No bots added yet", callback_data="manage_accounts")])
