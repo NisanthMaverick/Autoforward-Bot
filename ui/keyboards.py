@@ -101,8 +101,8 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton(f"📤 Sources ({src_count})", callback_data=f"map_src_{mapping.id}")
         ],
         [
-            InlineKeyboardButton(f"🤖 Bot: {acc_name}", callback_data=f"map_acc_{mapping.id}"),
-            InlineKeyboardButton(f"🎛️ Filters", callback_data=f"map_filters_{mapping.id}")
+            InlineKeyboardButton("🤖 Configure Bot", callback_data=f"map_acc_{mapping.id}"),
+            InlineKeyboardButton("🎛️ Filters", callback_data=f"map_filters_{mapping.id}")
         ],
         [
             InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),

@@ -114,6 +114,7 @@ class Filter(Base):
     allow_links = Column(Boolean, default=True, nullable=False)
     allow_text = Column(Boolean, default=True, nullable=False)
     allow_stickers = Column(Boolean, default=True, nullable=False)
+    forward_tag = Column(Boolean, default=True, nullable=False)
     
     # Document extension whitelist (empty = allow all)
     # e.g. [".pdf", ".mkv", ".zip"]
