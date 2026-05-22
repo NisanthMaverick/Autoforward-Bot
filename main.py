@@ -69,8 +69,7 @@ async def settings_command(client, message):
 
 @app.on_message(filters.command("cancel") & filters.private)
 async def cancel_command(client, message):
-    sm.clear_state(message.from_user.id)
-    await message.reply("Cancelled. Send /start to return to the menu.")
+    await handle_user_message(client, message)
 
 
 @app.on_callback_query()

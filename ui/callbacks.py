@@ -854,8 +854,61 @@ async def handle_user_message(client, message):
 
     # Cancel command
     if text.lower() in ("/cancel", "cancel"):
+        state = sm.get_state_name(user_id)
+        state_data = sm.get_state_data(user_id)
         sm.clear_state(user_id)
-        await message.reply("Cancelled. Use /start to return to the menu.")
+        
+        db = get_session()
+        try:
+            db_user = get_user_by_telegram_id(db, user_id)
+            if db_user:
+                if state in (sm.STATE_CUSTOM_CAPTION, sm.STATE_ADD_WHITELIST_WORD, sm.STATE_ADD_BLACKLIST_WORD):
+                    mapping_id = state_data.get("mapping_id")
+                    mapping = get_mapping(db, mapping_id)
+                    if mapping:
+                        await message.reply(
+                            f"❌ Cancelled. Returning to route configuration:\n\n{_format_mapping_text(mapping)}",
+                            reply_markup=edit_mapping_menu(mapping)
+                        )
+                        return
+                
+                elif state == sm.STATE_ADD_SOURCE:
+                    sources = get_user_sources(db, db_user.id)
+                    await message.reply(
+                        f"❌ Cancelled.\n\n**Source Channels** — {len(sources)} added",
+                        reply_markup=manage_sources_menu(sources)
+                    )
+                    return
+                
+                elif state == sm.STATE_ADD_DEST:
+                    dests = get_user_destinations(db, db_user.id)
+                    await message.reply(
+                        f"❌ Cancelled.\n\n**Destination Channels** — {len(dests)} added",
+                        reply_markup=manage_destinations_menu(dests)
+                    )
+                    return
+                
+                elif state in (sm.STATE_ADD_BOT_TOKEN, sm.STATE_ADD_USERBOT_SESSION):
+                    accounts = get_user_accounts(db, db_user.id)
+                    await message.reply(
+                        f"❌ Cancelled.\n\n**Bots / Userbots** — {len(accounts)} connected",
+                        reply_markup=manage_accounts_menu(accounts)
+                    )
+                    return
+                
+                elif state == sm.STATE_CREATE_MAPPING:
+                    mappings = get_user_mappings(db, db_user.id)
+                    await message.reply(
+                        f"❌ Cancelled.\n\n**Route Configurations** — {len(mappings)} created",
+                        reply_markup=manage_mappings_menu(mappings)
+                    )
+                    return
+        except Exception as e:
+            print(f"[Cancel Command Error] state={state} error={e}")
+        finally:
+            db.close()
+
+        await message.reply("Cancelled. Returning to main menu.", reply_markup=main_menu())
         return
 
     db = get_session()
