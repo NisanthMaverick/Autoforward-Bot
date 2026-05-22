@@ -43,6 +43,16 @@ def get_user_by_telegram_id(session, telegram_id: int) -> User:
 # ─── ACCOUNTS ─────────────────────────────────────────────────────────────────
 
 def add_account(session, user_id: int, name: str, session_string: str, is_bot: bool = True) -> Account:
+    existing = session.query(Account).filter(
+        Account.user_id == user_id,
+        Account.session_string == session_string
+    ).first()
+    if existing:
+        if existing.name != name:
+            existing.name = name
+            session.commit()
+            session.refresh(existing)
+        return existing
     account = Account(user_id=user_id, name=name, session_string=session_string, is_bot=is_bot)
     session.add(account)
     session.commit()
@@ -66,6 +76,16 @@ def delete_account(session, account_id: int):
 # ─── SOURCES ──────────────────────────────────────────────────────────────────
 
 def add_source(session, user_id: int, chat_id: int, title: str) -> Source:
+    existing = session.query(Source).filter(
+        Source.user_id == user_id,
+        Source.chat_id == chat_id
+    ).first()
+    if existing:
+        if existing.title != title:
+            existing.title = title
+            session.commit()
+            session.refresh(existing)
+        return existing
     source = Source(user_id=user_id, chat_id=chat_id, title=title)
     session.add(source)
     session.commit()
@@ -89,6 +109,16 @@ def delete_source(session, source_id: int):
 # ─── DESTINATIONS ─────────────────────────────────────────────────────────────
 
 def add_destination(session, user_id: int, chat_id: int, title: str) -> Destination:
+    existing = session.query(Destination).filter(
+        Destination.user_id == user_id,
+        Destination.chat_id == chat_id
+    ).first()
+    if existing:
+        if existing.title != title:
+            existing.title = title
+            session.commit()
+            session.refresh(existing)
+        return existing
     destination = Destination(user_id=user_id, chat_id=chat_id, title=title)
     session.add(destination)
     session.commit()
