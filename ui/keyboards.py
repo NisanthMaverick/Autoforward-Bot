@@ -118,8 +118,9 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),
-            InlineKeyboardButton("⏹️ STOP",  callback_data=f"stop_live_{mapping.id}"),
+            InlineKeyboardButton("🟢 Forwarding: ON", callback_data=f"stop_live_{mapping.id}")
+            if mapping.is_active else
+            InlineKeyboardButton("🔴 Forwarding: OFF", callback_data=f"start_live_{mapping.id}")
         ],
         [
             InlineKeyboardButton("🔙 Back", callback_data="manage_mappings")
