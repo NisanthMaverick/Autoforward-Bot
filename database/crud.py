@@ -121,6 +121,7 @@ def create_mapping(session, user_id: int, name: str, account_id: int = None) -> 
         mapping_id=mapping.id,
         whitelist_words=[],
         blacklist_words=[],
+        remove_words=[],
         doc_types=[]
     )
     session.add(filters)
@@ -197,6 +198,13 @@ def update_blacklist(session, mapping_id: int, words: list):
     f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
     if f:
         f.blacklist_words = words
+        session.commit()
+    return f
+
+def update_remove_words(session, mapping_id: int, words: list):
+    f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+    if f:
+        f.remove_words = words
         session.commit()
     return f
 

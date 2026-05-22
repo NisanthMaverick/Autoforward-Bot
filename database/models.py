@@ -118,6 +118,7 @@ class Filter(Base):
     forward_tag = Column(Boolean, default=True, nullable=False)
     custom_caption = Column(String, nullable=True)
     remove_mentions = Column(Boolean, default=False, nullable=False)
+    remove_words = Column(JSON, default=list, nullable=False)
     
     # Document extension whitelist (empty = allow all)
     # e.g. [".pdf", ".mkv", ".zip"]

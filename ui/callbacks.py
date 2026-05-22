@@ -25,7 +25,7 @@ from database.crud import (
     set_mapping_sources, set_mapping_destinations,
     get_mapping_source_ids, get_mapping_dest_ids,
     toggle_filter_field, update_whitelist, update_blacklist,
-    toggle_doc_type, get_filter,
+    toggle_doc_type, get_filter, update_remove_words,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
@@ -35,6 +35,7 @@ from ui.keyboards import (
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
+    caption_settings_menu, remove_words_menu,
 )
 
 
@@ -78,11 +79,21 @@ def _format_mapping_text(mapping) -> str:
 
     delay_text = "Instant (0s)" if mapping.delay == 0 else f"{mapping.delay}s"
 
-    caption_preview = "None (Keep Original)"
-    if mapping.filters and mapping.filters.custom_caption:
-        caption_preview = mapping.filters.custom_caption.replace("\n", " ")
-        if len(caption_preview) > 40:
-            caption_preview = caption_preview[:37] + "..."
+    caption_preview = "Keep Original"
+    strip_status = "OFF"
+    rem_words_count = 0
+    if mapping.filters:
+        if mapping.filters.custom_caption:
+            caption_preview = mapping.filters.custom_caption.replace("\n", " ")
+            if len(caption_preview) > 30:
+                caption_preview = caption_preview[:27] + "..."
+        if getattr(mapping.filters, "remove_mentions", False):
+            strip_status = "ON"
+        rem_words_count = len(getattr(mapping.filters, "remove_words", []))
+
+    cap_settings_summary = f"Custom: `{caption_preview}` | Strip @: `{strip_status}`"
+    if rem_words_count > 0:
+        cap_settings_summary += f" | Remove Words: `{rem_words_count}`"
 
     return (
         f"⚙️ **ROUTE CONFIGURATION**\n\n"
@@ -92,7 +103,7 @@ def _format_mapping_text(mapping) -> str:
         f"📤 **Destinations:** `{dst_text}`\n"
         f"🤖 **Forwarding Bot:** {bot_text}\n"
         f"⏱️ **Delay:** `{delay_text}`\n"
-        f"📝 **Custom Caption:** `{caption_preview}`\n\n"
+        f"✍️ **Caption Settings:** {cap_settings_summary}\n\n"
         f"✨ _New messages from sources will be forwarded to destinations after the specified delay._"
     )
 
@@ -663,6 +674,101 @@ async def _handle_callback_query(client, callback_query):
                 reply_markup=doc_types_menu(mapping_id, f)
             )
 
+        # ── CAPTION & TEXT SETTINGS ───────────────────────────────────────────
+        elif data.startswith("caption_settings_"):
+            mapping_id = int(data.split("_")[2])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                await callback_query.message.edit_text(
+                    f"✍️ **Caption & Text Settings**\n\n"
+                    f"Customize how captions and texts are modified before forwarding:\n\n"
+                    f"• **Strip Mentions**: Automatically removes Telegram `@usernames` and `t.me/` join links.\n"
+                    f"• **Custom Caption**: Set a template with placeholders like `{{file_name}}`, `{{file_size}}`, and `{{caption}}`.\n"
+                    f"• **Remove Words**: Specify specific words/phrases/links to delete from the text/caption.\n\n"
+                    f"💡 _These modifications will run before the message is forwarded._",
+                    reply_markup=caption_settings_menu(mapping_id, mapping.filters)
+                )
+
+        elif data.startswith("f_toggle_mentions_cs_"):
+            mapping_id = int(data.split("_")[4])
+            f = toggle_filter_field(db, mapping_id, "remove_mentions")
+            await callback_query.message.edit_reply_markup(
+                reply_markup=caption_settings_menu(mapping_id, f)
+            )
+
+        elif data.startswith("cs_custom_caption_"):
+            mapping_id = int(data.split("_")[3])
+            f = get_filter(db, mapping_id)
+            current = f.custom_caption if f.custom_caption else "Keep Original"
+            
+            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {"mapping_id": mapping_id})
+            
+            await callback_query.message.reply(
+                f"✍️ **Set Custom Caption**\n\n"
+                f"Currently: `{current}`\n\n"
+                f"Send me your custom caption format. You can use these placeholders:\n"
+                f"`{{file_name}}` - The media file name\n"
+                f"`{{file_size}}` - The media size in MB\n"
+                f"`{{caption}}` - The original caption text\n\n"
+                f"__Send /cancel to keep the current caption.__\n\n"
+                f"Send `CLEAR` to disable custom captions and use the original."
+            )
+
+        elif data.startswith("cs_remove_words_"):
+            mapping_id = int(data.split("_")[3])
+            f     = get_filter(db, mapping_id)
+            words = list(f.remove_words or [])
+            word_display = _format_word_list(words)
+            await callback_query.message.edit_text(
+                "**Remove Words**\n\n"
+                "Specify words, links, or phrases that should be deleted/removed from forwarded message captions and text.\n\n"
+                "Current list of words to remove:\n"
+                + word_display,
+                reply_markup=remove_words_menu(mapping_id, words)
+            )
+
+        elif data.startswith("cs_word_add_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_ADD_REMOVE_WORD, {"mapping_id": mapping_id})
+            f = get_filter(db, mapping_id)
+            existing = list(f.remove_words or [])
+            word_display = _format_word_list(existing)
+            await callback_query.message.edit_text(
+                "**Add Words/Phrases to Remove**\n\n"
+                "Type one or more words/phrases to remove, separated by commas.\n"
+                "Example: `PromoText, Join Us, http://t.me/example`\n"
+                "_(Not case-sensitive)_\n\n"
+                "Current remove list:\n" + word_display + "\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("cs_word_clear_"):
+            mapping_id = int(data.split("_")[3])
+            update_remove_words(db, mapping_id, [])
+            await callback_query.message.edit_text(
+                "**Remove Words**\n\nAll remove words cleared.\n\n"
+                + _format_word_list([]),
+                reply_markup=remove_words_menu(mapping_id, [])
+            )
+
+        elif data.startswith("cs_delword_"):
+            parts      = data.split("_")
+            word_idx   = int(parts[2])
+            mapping_id = int(parts[3])
+            f = get_filter(db, mapping_id)
+            words = list(f.remove_words or [])
+            if 0 <= word_idx < len(words):
+                words.pop(word_idx)
+            update_remove_words(db, mapping_id, words)
+            word_display = _format_word_list(words)
+            await callback_query.message.edit_text(
+                "**Remove Words**\n\n"
+                "Specify words, links, or phrases that should be deleted/removed from forwarded message captions and text.\n\n"
+                "Current list of words to remove:\n"
+                + word_display,
+                reply_markup=remove_words_menu(mapping_id, words)
+            )
+
         # ── WHITELIST / BLACKLIST ──────────────────────────────────────────────
         elif data.startswith("f_white_"):
             mapping_id = int(data.split("_")[2])
@@ -862,7 +968,17 @@ async def handle_user_message(client, message):
         try:
             db_user = get_user_by_telegram_id(db, user_id)
             if db_user:
-                if state in (sm.STATE_CUSTOM_CAPTION, sm.STATE_ADD_WHITELIST_WORD, sm.STATE_ADD_BLACKLIST_WORD):
+                if state in (sm.STATE_CUSTOM_CAPTION, sm.STATE_ADD_REMOVE_WORD):
+                    mapping_id = state_data.get("mapping_id")
+                    mapping = get_mapping(db, mapping_id)
+                    if mapping:
+                        await message.reply(
+                            f"❌ Cancelled. Returning to Caption Settings.",
+                            reply_markup=caption_settings_menu(mapping_id, mapping.filters)
+                        )
+                        return
+
+                elif state in (sm.STATE_ADD_WHITELIST_WORD, sm.STATE_ADD_BLACKLIST_WORD):
                     mapping_id = state_data.get("mapping_id")
                     mapping = get_mapping(db, mapping_id)
                     if mapping:
@@ -1078,15 +1194,39 @@ async def handle_user_message(client, message):
             if new_caption.upper() == "CLEAR":
                 f.custom_caption = None
                 db.commit()
-                mapping = get_mapping(db, mapping_id)
-                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=edit_mapping_menu(mapping))
+                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=caption_settings_menu(mapping_id, f))
             else:
                 f.custom_caption = new_caption
                 db.commit()
-                mapping = get_mapping(db, mapping_id)
-                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=edit_mapping_menu(mapping))
+                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=caption_settings_menu(mapping_id, f))
             
             sm.clear_state(user_id)
+
+        # ─── ADD REMOVE WORD ───────────────────────────────────────────────────────
+        elif state == sm.STATE_ADD_REMOVE_WORD:
+            mapping_id = data.get("mapping_id")
+            f = get_filter(db, mapping_id)
+            words = list(f.remove_words or [])
+            
+            # Allow splitting by comma or newlines
+            new_words = [w.strip() for w in text.replace("\n", ",").split(",") if w.strip()]
+            added = []
+            for w in new_words:
+                if w not in words:
+                    words.append(w)
+                    added.append(w)
+            update_remove_words(db, mapping_id, words)
+            sm.clear_state(user_id)
+            
+            added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
+            word_display = _format_word_list(words)
+            await message.reply(
+                f"Added to remove list: {added_text}\n\n"
+                f"**Remove Words**\n\n"
+                f"These words/phrases will be removed from forwarded messages:\n\n"
+                + word_display,
+                reply_markup=remove_words_menu(mapping_id, words)
+            )
 
 
     except Exception as e:

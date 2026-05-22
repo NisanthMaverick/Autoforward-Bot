@@ -28,9 +28,24 @@ def _clean_caption(caption: str) -> str:
     return caption.strip()
 
 
+def _remove_custom_words(text: str, remove_words: list) -> str:
+    if not text or not remove_words:
+        return text
+    for word in remove_words:
+        if not word:
+            continue
+        # Case-insensitive replacement of the exact word/phrase
+        pattern = re.compile(re.escape(word), re.IGNORECASE)
+        text = pattern.sub("", text)
+    # Clean up whitespace/newlines
+    text = re.sub(r' +', ' ', text)
+    text = re.sub(r'\n\s*\n', '\n', text)
+    return text.strip()
+
+
 def _process_message_content(message, filters):
     """
-    Processes the message caption/text based on filters (custom_caption, remove_mentions).
+    Processes the message caption/text based on filters (custom_caption, remove_mentions, remove_words).
     Returns a dict with:
       - 'new_caption': modified caption string if media and modified, else None
       - 'new_text': modified text string if text message and modified, else None
@@ -41,8 +56,9 @@ def _process_message_content(message, filters):
 
     custom_caption = getattr(filters, "custom_caption", None)
     remove_mentions = getattr(filters, "remove_mentions", False)
+    remove_words = getattr(filters, "remove_words", [])
 
-    if not custom_caption and not remove_mentions:
+    if not custom_caption and not remove_mentions and not remove_words:
         return {"new_caption": None, "new_text": None, "should_copy": False}
 
     # Extract media info if needed
@@ -71,6 +87,8 @@ def _process_message_content(message, filters):
         orig_caption = message.caption or ""
         if remove_mentions:
             orig_caption = _clean_caption(orig_caption)
+        if remove_words:
+            orig_caption = _remove_custom_words(orig_caption, remove_words)
         
         if custom_caption:
             caption_text = custom_caption
@@ -91,6 +109,8 @@ def _process_message_content(message, filters):
         orig_text = message.text or ""
         if remove_mentions:
             orig_text = _clean_caption(orig_text)
+        if remove_words:
+            orig_text = _remove_custom_words(orig_text, remove_words)
             
         if custom_caption:
             text_val = custom_caption

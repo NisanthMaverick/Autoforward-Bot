@@ -111,7 +111,7 @@ def edit_mapping_menu(mapping):
         ],
         [
             InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}"),
-            InlineKeyboardButton("📝 Custom Caption", callback_data=f"f_custom_caption_{mapping.id}")
+            InlineKeyboardButton("✍️ Caption Settings", callback_data=f"caption_settings_{mapping.id}")
         ],
         [
             InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}"),
@@ -192,8 +192,7 @@ def filters_menu(mapping_id: int, f):
             InlineKeyboardButton(f"🎭 Stickers {_check(f.allow_stickers)}", callback_data=f"f_toggle_sticker_{mapping_id}"),
         ],
         [
-            InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}"),
-            InlineKeyboardButton(f"🚫 Strip Mentions {_check(getattr(f, 'remove_mentions', False))}", callback_data=f"f_toggle_mentions_{mapping_id}")
+            InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}")
         ],
         [
             InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")
@@ -289,3 +288,44 @@ def delay_menu(mapping_id: int, current_delay: int):
         ],
         _back(f"edit_map_{mapping_id}")
     ])
+
+
+# ─── CAPTION SETTINGS MENU ───────────────────────────────────────────────────
+
+def caption_settings_menu(mapping_id: int, f):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"🚫 Strip Mentions {_check(getattr(f, 'remove_mentions', False))}", callback_data=f"f_toggle_mentions_cs_{mapping_id}")
+        ],
+        [
+            InlineKeyboardButton("📝 Custom Caption", callback_data=f"cs_custom_caption_{mapping_id}"),
+            InlineKeyboardButton("✂️ Remove Words", callback_data=f"cs_remove_words_{mapping_id}")
+        ],
+        _back(f"edit_map_{mapping_id}")
+    ])
+
+
+# ─── REMOVE WORDS MENU ────────────────────────────────────────────────────────
+
+def remove_words_menu(mapping_id: int, words: list):
+    buttons = []
+    row = []
+    for i, word in enumerate(words):
+        row.append(InlineKeyboardButton(
+            f"❌ {word}", callback_data=f"cs_delword_{i}_{mapping_id}"
+        ))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    buttons.append([InlineKeyboardButton(
+        "➕ Add Word(s) to Remove", callback_data=f"cs_word_add_{mapping_id}"
+    )])
+    if words:
+        buttons.append([InlineKeyboardButton(
+            "🗑️ Clear All Remove Words", callback_data=f"cs_word_clear_{mapping_id}"
+        )])
+    buttons.append(_back(f"caption_settings_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
