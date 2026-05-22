@@ -1,0 +1,4 @@
+pyrofork
+tgcrypto==1.2.5
+SQLAlchemy>=2.0.49
+python-dotenv==1.0.1

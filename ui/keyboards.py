@@ -1,0 +1,256 @@
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+# ─── HELPERS ──────────────────────────────────────────────────────────────────
+
+def _back(cb): 
+    return [InlineKeyboardButton("🔙 Back", callback_data=cb)]
+
+def _check(val): 
+    return "✅" if val else "❌"
+
+# ─── MAIN MENU ────────────────────────────────────────────────────────────────
+
+def main_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📥 Source Channels",       callback_data="manage_sources")],
+        [InlineKeyboardButton("📤 Destination Channels",  callback_data="manage_destinations")],
+        [InlineKeyboardButton("🤖 Bots / Userbots",       callback_data="manage_accounts")],
+        [InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")],
+    ])
+
+# ─── SOURCES ──────────────────────────────────────────────────────────────────
+
+def manage_sources_menu(sources):
+    buttons = []
+    for s in sources:
+        label = s.title or str(s.chat_id)
+        buttons.append([InlineKeyboardButton(f"📡 {label}", callback_data=f"view_src_{s.id}")])
+    buttons.append([InlineKeyboardButton("➕ Add Source Channel", callback_data="add_source")])
+    buttons.append(_back("main_menu"))
+    return InlineKeyboardMarkup(buttons)
+
+def source_item_menu(source_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑️ Remove This Source", callback_data=f"confirm_del_src_{source_id}")],
+        _back("manage_sources"),
+    ])
+
+def confirm_delete_menu(confirm_cb, back_cb):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ Yes, Delete", callback_data=confirm_cb),
+         InlineKeyboardButton("❌ Cancel",      callback_data=back_cb)],
+    ])
+
+# ─── DESTINATIONS ─────────────────────────────────────────────────────────────
+
+def manage_destinations_menu(dests):
+    buttons = []
+    for d in dests:
+        label = d.title or str(d.chat_id)
+        buttons.append([InlineKeyboardButton(f"📬 {label}", callback_data=f"view_dst_{d.id}")])
+    buttons.append([InlineKeyboardButton("➕ Add Destination Channel", callback_data="add_destination")])
+    buttons.append(_back("main_menu"))
+    return InlineKeyboardMarkup(buttons)
+
+def dest_item_menu(dest_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑️ Remove This Destination", callback_data=f"confirm_del_dst_{dest_id}")],
+        _back("manage_destinations"),
+    ])
+
+# ─── ACCOUNTS ─────────────────────────────────────────────────────────────────
+
+def manage_accounts_menu(accounts):
+    buttons = []
+    for a in accounts:
+        kind = "🤖" if a.is_bot else "👤"
+        buttons.append([InlineKeyboardButton(f"{kind} {a.name}", callback_data=f"view_acc_{a.id}")])
+    buttons.append([InlineKeyboardButton("➕ Add Bot Token",        callback_data="add_account_bot")])
+    buttons.append([InlineKeyboardButton("➕ Add Userbot Session",  callback_data="add_account_user")])
+    buttons.append(_back("main_menu"))
+    return InlineKeyboardMarkup(buttons)
+
+def account_item_menu(account_id):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_acc_{account_id}")],
+        [InlineKeyboardButton("🗑️ Remove This Account", callback_data=f"confirm_del_acc_{account_id}")],
+        _back("manage_accounts"),
+    ])
+
+# ─── MAPPINGS LIST ────────────────────────────────────────────────────────────
+
+def manage_mappings_menu(mappings):
+    buttons = []
+    for m in mappings:
+        status = "🟢" if m.is_active else "🔴"
+        buttons.append([InlineKeyboardButton(f"{status} {m.name}", callback_data=f"edit_map_{m.id}")])
+    buttons.append([InlineKeyboardButton("➕ Create New Route Config", callback_data="create_mapping")])
+    buttons.append(_back("main_menu"))
+    return InlineKeyboardMarkup(buttons)
+
+# ─── MAPPING DETAIL ───────────────────────────────────────────────────────────
+
+def edit_mapping_menu(mapping):
+    src_count  = len(mapping.source_links)
+    dst_count  = len(mapping.destination_links)
+    acc_name   = mapping.account.name if mapping.account else "Not Set"
+    
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"📥 Dests ({dst_count})", callback_data=f"map_dst_{mapping.id}"),
+            InlineKeyboardButton(f"📤 Sources ({src_count})", callback_data=f"map_src_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton(f"🤖 Bot: {acc_name}", callback_data=f"map_acc_{mapping.id}"),
+            InlineKeyboardButton(f"🎛️ Filters", callback_data=f"map_filters_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),
+            InlineKeyboardButton("⏹️ STOP",  callback_data=f"stop_live_{mapping.id}"),
+        ],
+        [
+            InlineKeyboardButton("🧪 Test Bot Connection", callback_data=f"test_map_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}"),
+            InlineKeyboardButton("🔙 Back", callback_data="manage_mappings")
+        ]
+    ])
+
+# ─── SOURCE MULTI-SELECT ──────────────────────────────────────────────────────
+
+def select_sources_menu(all_sources, selected_ids: list, mapping_id: int):
+    """Show all sources with checkmarks for currently selected ones."""
+    buttons = []
+    for s in all_sources:
+        label    = s.title or str(s.chat_id)
+        checked  = "✅" if s.id in selected_ids else "⬜"
+        buttons.append([InlineKeyboardButton(
+            f"{checked} {label}", callback_data=f"toggle_msrc_{s.id}_{mapping_id}"
+        )])
+    buttons.append([InlineKeyboardButton("💾 Save Sources", callback_data=f"done_msrc_{mapping_id}")])
+    buttons.append(_back(f"edit_map_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
+# ─── DESTINATION MULTI-SELECT ─────────────────────────────────────────────────
+
+def select_dests_menu(all_dests, selected_ids: list, mapping_id: int):
+    """Show all destinations with checkmarks for currently selected ones."""
+    buttons = []
+    for d in all_dests:
+        label   = d.title or str(d.chat_id)
+        checked = "✅" if d.id in selected_ids else "⬜"
+        buttons.append([InlineKeyboardButton(
+            f"{checked} {label}", callback_data=f"toggle_mdst_{d.id}_{mapping_id}"
+        )])
+    buttons.append([InlineKeyboardButton("💾 Save Destinations", callback_data=f"done_mdst_{mapping_id}")])
+    buttons.append(_back(f"edit_map_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
+# ─── ACCOUNT PICKER ───────────────────────────────────────────────────────────
+
+def select_account_menu(accounts, mapping_id: int, current_account_id=None):
+    buttons = []
+    for a in accounts:
+        kind    = "🤖" if a.is_bot else "👤"
+        checked = "✅ " if a.id == current_account_id else ""
+        buttons.append([InlineKeyboardButton(
+            f"{checked}{kind} {a.name}", callback_data=f"set_macc_{a.id}_{mapping_id}"
+        )])
+    if not accounts:
+        buttons.append([InlineKeyboardButton("⚠️ No bots added yet", callback_data="manage_accounts")])
+    buttons.append(_back(f"edit_map_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
+# ─── FILTERS MENU ─────────────────────────────────────────────────────────────
+
+def filters_menu(mapping_id: int, f):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"📸 Photos {_check(f.allow_photos)}",   callback_data=f"f_toggle_photo_{mapping_id}"),
+            InlineKeyboardButton(f"🎥 Videos {_check(f.allow_videos)}",   callback_data=f"f_toggle_video_{mapping_id}"),
+        ],
+        [
+            InlineKeyboardButton(f"📄 Docs {_check(f.allow_documents)}",  callback_data=f"f_toggle_doc_{mapping_id}"),
+            InlineKeyboardButton(f"🎵 Audio {_check(f.allow_audio)}",     callback_data=f"f_toggle_audio_{mapping_id}"),
+        ],
+        [
+            InlineKeyboardButton(f"🎤 Voice {_check(f.allow_voice)}",     callback_data=f"f_toggle_voice_{mapping_id}"),
+            InlineKeyboardButton(f"🔗 Links {_check(f.allow_links)}",     callback_data=f"f_toggle_link_{mapping_id}"),
+        ],
+        [
+            InlineKeyboardButton(f"📝 Text {_check(f.allow_text)}",       callback_data=f"f_toggle_text_{mapping_id}"),
+            InlineKeyboardButton(f"🎭 Stickers {_check(f.allow_stickers)}", callback_data=f"f_toggle_sticker_{mapping_id}"),
+        ],
+        [InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}")],
+        [InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")],
+        [InlineKeyboardButton("✅ Whitelist Words",      callback_data=f"f_white_{mapping_id}")],
+        [InlineKeyboardButton("⛔ Blacklist Words",      callback_data=f"f_black_{mapping_id}")],
+        _back(f"edit_map_{mapping_id}"),
+    ])
+
+# ─── DOC TYPES MENU ───────────────────────────────────────────────────────────
+
+SUPPORTED_EXTENSIONS = [
+    ".pdf", ".mkv", ".mp4", ".avi", ".mov",
+    ".zip", ".rar", ".7z", ".tar",
+    ".epub", ".apk", ".exe", ".iso",
+    ".mp3", ".flac", ".wav",
+    ".docx", ".xlsx", ".pptx",
+    ".jpg", ".png", ".gif",
+]
+
+def doc_types_menu(mapping_id: int, f):
+    """Show toggleable list of common file extensions."""
+    selected = list(f.doc_types or [])
+    hint = "✅ = only allow this type | empty = allow all"
+    buttons = []
+    row = []
+    for ext in SUPPORTED_EXTENSIONS:
+        checked = "✅" if ext in selected else "⬜"
+        row.append(InlineKeyboardButton(
+            f"{checked}{ext}", callback_data=f"f_dt_{ext.lstrip('.')}_{mapping_id}"
+        ))
+        if len(row) == 3:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    
+    if selected:
+        buttons.append([InlineKeyboardButton("🗑️ Clear All (Allow All Types)", callback_data=f"f_dt_clear_{mapping_id}")])
+    buttons.append(_back(f"map_filters_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
+# ─── WORD LIST MENUS ──────────────────────────────────────────────────────────
+
+def word_list_menu(mapping_id: int, list_type: str, words: list):
+    """list_type is 'white' or 'black'
+    
+    Shows each word as a delete button (two per row).
+    The message text above this keyboard shows the copyable monospace list.
+    """
+    label = "Whitelist" if list_type == "white" else "Blacklist"
+
+    buttons = []
+    # Two delete buttons per row
+    row = []
+    for i, word in enumerate(words):
+        row.append(InlineKeyboardButton(
+            f"❌ {word}", callback_data=f"f_delword_{list_type}_{i}_{mapping_id}"
+        ))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+
+    buttons.append([InlineKeyboardButton(
+        f"➕ Add {label} Word(s)", callback_data=f"f_word_add_{list_type}_{mapping_id}"
+    )])
+    if words:
+        buttons.append([InlineKeyboardButton(
+            f"🗑️ Clear All {label} Words", callback_data=f"f_word_clear_{list_type}_{mapping_id}"
+        )])
+    buttons.append(_back(f"map_filters_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)

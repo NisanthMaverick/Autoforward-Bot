@@ -1,0 +1,232 @@
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.exc import IntegrityError
+from .models import Base, User, Account, Source, Destination, Mapping, MappingSource, MappingDestination, Filter
+from config import DATABASE_URL
+
+connect_args = {}
+if DATABASE_URL.startswith("sqlite"):
+    connect_args["check_same_thread"] = False
+    engine = create_engine(DATABASE_URL, connect_args=connect_args)
+else:
+    # PostgreSQL: enable pre-ping to detect dropped SSL connections,
+    # and recycle connections every 5 minutes to avoid Neon idle timeouts.
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        pool_size=5,
+        max_overflow=10,
+    )
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+def init_db():
+    Base.metadata.create_all(bind=engine)
+
+def get_session():
+    return SessionLocal()
+
+# ─── USER ────────────────────────────────────────────────────────────────────
+
+def get_or_create_user(session, telegram_id: int, username: str = None) -> User:
+    user = session.query(User).filter(User.telegram_id == telegram_id).first()
+    if not user:
+        user = User(telegram_id=telegram_id, username=username)
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+    return user
+
+def get_user_by_telegram_id(session, telegram_id: int) -> User:
+    return session.query(User).filter(User.telegram_id == telegram_id).first()
+
+# ─── ACCOUNTS ─────────────────────────────────────────────────────────────────
+
+def add_account(session, user_id: int, name: str, session_string: str, is_bot: bool = True) -> Account:
+    account = Account(user_id=user_id, name=name, session_string=session_string, is_bot=is_bot)
+    session.add(account)
+    session.commit()
+    session.refresh(account)
+    return account
+
+def get_user_accounts(session, user_id: int):
+    return session.query(Account).filter(Account.user_id == user_id).all()
+
+def get_account(session, account_id: int) -> Account:
+    return session.query(Account).filter(Account.id == account_id).first()
+
+def delete_account(session, account_id: int):
+    account = session.query(Account).filter(Account.id == account_id).first()
+    if account:
+        session.delete(account)
+        session.commit()
+        return True
+    return False
+
+# ─── SOURCES ──────────────────────────────────────────────────────────────────
+
+def add_source(session, user_id: int, chat_id: int, title: str) -> Source:
+    source = Source(user_id=user_id, chat_id=chat_id, title=title)
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    return source
+
+def get_user_sources(session, user_id: int):
+    return session.query(Source).filter(Source.user_id == user_id).all()
+
+def get_source(session, source_id: int) -> Source:
+    return session.query(Source).filter(Source.id == source_id).first()
+
+def delete_source(session, source_id: int):
+    source = session.query(Source).filter(Source.id == source_id).first()
+    if source:
+        session.delete(source)
+        session.commit()
+        return True
+    return False
+
+# ─── DESTINATIONS ─────────────────────────────────────────────────────────────
+
+def add_destination(session, user_id: int, chat_id: int, title: str) -> Destination:
+    destination = Destination(user_id=user_id, chat_id=chat_id, title=title)
+    session.add(destination)
+    session.commit()
+    session.refresh(destination)
+    return destination
+
+def get_user_destinations(session, user_id: int):
+    return session.query(Destination).filter(Destination.user_id == user_id).all()
+
+def get_destination(session, dest_id: int) -> Destination:
+    return session.query(Destination).filter(Destination.id == dest_id).first()
+
+def delete_destination(session, dest_id: int):
+    dest = session.query(Destination).filter(Destination.id == dest_id).first()
+    if dest:
+        session.delete(dest)
+        session.commit()
+        return True
+    return False
+
+# ─── MAPPINGS ─────────────────────────────────────────────────────────────────
+
+def create_mapping(session, user_id: int, name: str, account_id: int = None) -> Mapping:
+    mapping = Mapping(user_id=user_id, name=name, account_id=account_id)
+    session.add(mapping)
+    session.commit()
+    
+    # Create default empty filters
+    filters = Filter(
+        mapping_id=mapping.id,
+        whitelist_words=[],
+        blacklist_words=[],
+        doc_types=[]
+    )
+    session.add(filters)
+    session.commit()
+    session.refresh(mapping)
+    return mapping
+
+def get_mapping(session, mapping_id: int) -> Mapping:
+    return session.query(Mapping).filter(Mapping.id == mapping_id).first()
+
+def get_user_mappings(session, user_id: int):
+    return session.query(Mapping).filter(Mapping.user_id == user_id).all()
+
+def update_mapping_status(session, mapping_id: int, is_active: bool):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        mapping.is_active = is_active
+        session.commit()
+
+def update_mapping_account(session, mapping_id: int, account_id: int):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        mapping.account_id = account_id
+        session.commit()
+
+def delete_mapping(session, mapping_id: int):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        session.delete(mapping)
+        session.commit()
+        return True
+    return False
+
+def set_mapping_sources(session, mapping_id: int, source_ids: list):
+    session.query(MappingSource).filter(MappingSource.mapping_id == mapping_id).delete()
+    for s_id in source_ids:
+        session.add(MappingSource(mapping_id=mapping_id, source_id=s_id))
+    session.commit()
+
+def set_mapping_destinations(session, mapping_id: int, dest_ids: list):
+    session.query(MappingDestination).filter(MappingDestination.mapping_id == mapping_id).delete()
+    for d_id in dest_ids:
+        session.add(MappingDestination(mapping_id=mapping_id, destination_id=d_id))
+    session.commit()
+
+def get_mapping_source_ids(session, mapping_id: int) -> list:
+    links = session.query(MappingSource).filter(MappingSource.mapping_id == mapping_id).all()
+    return [l.source_id for l in links]
+
+def get_mapping_dest_ids(session, mapping_id: int) -> list:
+    links = session.query(MappingDestination).filter(MappingDestination.mapping_id == mapping_id).all()
+    return [l.destination_id for l in links]
+
+# ─── FILTERS ──────────────────────────────────────────────────────────────────
+
+def get_filter(session, mapping_id: int) -> Filter:
+    return session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+
+def toggle_filter_field(session, mapping_id: int, field: str):
+    f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+    if f and hasattr(f, field):
+        setattr(f, field, not getattr(f, field))
+        session.commit()
+    return f
+
+def update_whitelist(session, mapping_id: int, words: list):
+    f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+    if f:
+        f.whitelist_words = words
+        session.commit()
+    return f
+
+def update_blacklist(session, mapping_id: int, words: list):
+    f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+    if f:
+        f.blacklist_words = words
+        session.commit()
+    return f
+
+def toggle_doc_type(session, mapping_id: int, ext: str):
+    """Toggle a file extension in the doc_types filter list."""
+    f = session.query(Filter).filter(Filter.mapping_id == mapping_id).first()
+    if f:
+        current = list(f.doc_types or [])
+        if ext in current:
+            current.remove(ext)
+        else:
+            current.append(ext)
+        f.doc_types = current
+        session.commit()
+    return f
+
+# ─── FORWARDER ────────────────────────────────────────────────────────────────
+
+def get_active_mappings_for_source(session, chat_id: int):
+    """
+    Returns all active Mappings where chat_id is one of the Sources.
+    """
+    return (
+        session.query(Mapping)
+        .join(MappingSource)
+        .join(Source)
+        .filter(
+            Mapping.is_active == True,
+            Source.chat_id == chat_id
+        )
+        .all()
+    )
+

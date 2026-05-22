@@ -1,0 +1,115 @@
+import asyncio
+
+try:
+    asyncio.get_event_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
+from pyrogram import Client, filters
+from database.crud import init_db, get_session, get_or_create_user
+from ui.keyboards import main_menu
+from ui.callbacks import handle_callback_query, handle_user_message
+import state_manager as sm
+import config
+
+# ─── Initialize Database ───────────────────────────────────────────────────────
+init_db()
+
+# ─── Create Master UI Bot ──────────────────────────────────────────────────────
+# The master bot is ONLY for the configuration UI.
+# It does NOT need to be in any source or destination channels.
+# Forwarding is done by the per-route bots assigned inside each route config.
+app = Client(
+    "master_bot",
+    api_id=config.API_ID,
+    api_hash=config.API_HASH,
+    bot_token=config.BOT_TOKEN,
+)
+
+
+@app.on_message(filters.command("start") & filters.private)
+async def start_command(client, message):
+    user_id = message.from_user.id
+
+    if config.ADMIN_USER_ID != 0 and user_id != config.ADMIN_USER_ID:
+        await message.reply("You are not authorized to use this bot.")
+        return
+
+    db_session = get_session()
+    try:
+        get_or_create_user(db_session, user_id, message.from_user.username)
+    finally:
+        db_session.close()
+
+    await message.reply(
+        "**Auto Forward Bot**\n\n"
+        "Configure your forwarding routes below.\n\n"
+        "**How it works:**\n"
+        "1. Add Source Channels (forward a message from the channel)\n"
+        "2. Add Destination Channels (forward a message from the channel)\n"
+        "3. Add the Forwarding Bot token\n"
+        "4. Create a Route — map sources to destinations\n"
+        "5. Assign the bot to the route\n"
+        "6. Hit START LIVE\n\n"
+        "_This config bot does not need to be in any channel._",
+        reply_markup=main_menu(),
+    )
+
+
+@app.on_message(filters.command("cancel") & filters.private)
+async def cancel_command(client, message):
+    sm.clear_state(message.from_user.id)
+    await message.reply("Cancelled. Send /start to return to the menu.")
+
+
+@app.on_callback_query()
+async def callback_query_handler(client, callback_query):
+    await handle_callback_query(client, callback_query)
+
+
+# ─── Unified message handler ───────────────────────────────────────────────────
+# Catches BOTH plain text AND forwarded messages from channels.
+# Forwarded messages are used to add source/destination channels without typing IDs.
+
+@app.on_message(
+    filters.private
+    & ~filters.command(["start", "cancel"])
+)
+async def message_handler(client, message):
+    await handle_user_message(client, message)
+
+
+async def main():
+    await app.start()
+    print("[BOT] Master Bot Started.")
+
+    # ─── Restart Active Mappings ──────────────────────────────────────────────
+    db_session = get_session()
+    try:
+        from database.models import Mapping
+        from clients_manager import start_mapping_client
+        
+        active_mappings = db_session.query(Mapping).filter(Mapping.is_active == True).all()
+        print(f"[BOT] Found {len(active_mappings)} active mapping(s) to restart.")
+        for mapping in active_mappings:
+            if mapping.account:
+                try:
+                    await start_mapping_client(mapping, mapping.account)
+                except Exception as e:
+                    print(f"[BOT] Failed to start active mapping {mapping.id}: {e}")
+            else:
+                print(f"[BOT] Mapping {mapping.id} ({mapping.name}) has no assigned account.")
+    except Exception as ex:
+        print(f"[BOT] Error starting active mappings on startup: {ex}")
+    finally:
+        db_session.close()
+
+    from pyrogram import idle
+    await idle()
+    await app.stop()
+
+
+if __name__ == "__main__":
+    print("[BOT] Starting Auto Forward Master Bot...")
+    loop = asyncio.get_event_loop()
+    loop.run_until_complete(main())

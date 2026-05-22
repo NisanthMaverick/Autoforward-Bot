@@ -1,0 +1,996 @@
+"""
+callbacks.py — Full inline keyboard + text/forwarded message handler.
+
+KEY DESIGN:
+  - Main bot  = ONLY configuration UI. It does NOT need to be in any channel.
+  - Route bot = The bot assigned to each route. IT reads sources and forwards to destinations.
+  - Adding channels: user FORWARDS any message from the channel to the main bot.
+                     No need to type channel IDs manually.
+  - Adding bot tokens: validated via Telegram HTTP API (no Pyrogram client started,
+                       so no startup message is sent).
+"""
+
+import httpx
+import config
+import state_manager as sm
+from clients_manager import start_mapping_client, stop_mapping_client, is_mapping_running
+from database.crud import (
+    get_session, get_or_create_user, get_user_by_telegram_id,
+    get_user_sources, get_user_destinations, get_user_accounts, get_user_mappings,
+    add_source, delete_source, get_source,
+    add_destination, delete_destination, get_destination,
+    add_account, delete_account, get_account,
+    create_mapping, get_mapping, delete_mapping,
+    update_mapping_status, update_mapping_account,
+    set_mapping_sources, set_mapping_destinations,
+    get_mapping_source_ids, get_mapping_dest_ids,
+    toggle_filter_field, update_whitelist, update_blacklist,
+    toggle_doc_type, get_filter,
+)
+from ui.keyboards import (
+    main_menu, manage_sources_menu, source_item_menu,
+    manage_destinations_menu, dest_item_menu,
+    manage_accounts_menu, account_item_menu,
+    manage_mappings_menu, edit_mapping_menu,
+    select_sources_menu, select_dests_menu, select_account_menu,
+    filters_menu, doc_types_menu, word_list_menu,
+    confirm_delete_menu,
+)
+
+
+# ─── HELPERS ──────────────────────────────────────────────────────────────────
+
+def _is_authorized(user_id: int) -> bool:
+    return config.ADMIN_USER_ID == 0 or user_id == config.ADMIN_USER_ID
+
+
+def _format_mapping_text(mapping) -> str:
+    status  = "🟢 ACTIVE" if mapping.is_active else "🔴 INACTIVE"
+    running = " (Forwarding ON)" if is_mapping_running(mapping.id) else ""
+
+    destinations = mapping.destination_links
+    if destinations:
+        dst_names = [dl.destination.title or str(dl.destination.chat_id) for dl in destinations]
+        dst_text  = ", ".join(dst_names[:2])
+        if len(dst_names) > 2:
+            dst_text += f" (+{len(dst_names)-2} more)"
+    else:
+        dst_text = "Not configured"
+
+    sources = mapping.source_links
+    if sources:
+        src_names = [sl.source.title or str(sl.source.chat_id) for sl in sources]
+        src_text  = ", ".join(src_names[:2])
+        if len(src_names) > 2:
+            src_text += f" (+{len(src_names)-2} more)"
+    else:
+        src_text = "Not configured"
+
+    bot_name = mapping.account.name if mapping.account else "Not configured"
+
+    return (
+        f"**LIVE FORWARD SETTINGS**\n\n"
+        f"**Route:** `{mapping.name}`\n"
+        f"**STATUS :** {status}{running}\n"
+        f"**DESTINATION(S) :** `{dst_text}`\n"
+        f"**SOURCE(S) :** `{src_text}`\n"
+        f"**BOT :** `{bot_name}`\n\n"
+        f"__New messages from all source channels will be forwarded to destination(s) in real time.__"
+    )
+
+
+# ─── MAIN CALLBACK DISPATCHER ─────────────────────────────────────────────────
+
+from pyrogram.errors import MessageNotModified
+
+async def handle_callback_query(client, callback_query):
+    try:
+        await _handle_callback_query(client, callback_query)
+    except MessageNotModified:
+        try:
+            await callback_query.answer()
+        except:
+            pass
+
+async def _handle_callback_query(client, callback_query):
+    data    = callback_query.data
+    user_id = callback_query.from_user.id
+
+    if not _is_authorized(user_id):
+        await callback_query.answer("Unauthorized", show_alert=True)
+        return
+
+    db = get_session()
+    try:
+        db_user = get_or_create_user(db, user_id, callback_query.from_user.username)
+
+        # ── MAIN MENU ──────────────────────────────────────────────────────────
+        if data == "main_menu":
+            sm.clear_state(user_id)
+            await callback_query.message.edit_text(
+                "**Main Settings Menu**\nSelect an option below:",
+                reply_markup=main_menu()
+            )
+
+        # ── SOURCES ────────────────────────────────────────────────────────────
+        elif data == "manage_sources":
+            sm.clear_state(user_id)
+            sources = get_user_sources(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"**Source Channels** — {len(sources)} added\n\n"
+                "Select a source to remove it, or add a new one.",
+                reply_markup=manage_sources_menu(sources)
+            )
+
+        elif data == "add_source":
+            sm.set_state(user_id, sm.STATE_ADD_SOURCE, {"db_user_id": db_user.id})
+            await callback_query.message.edit_text(
+                "**Add Source Channel**\n\n"
+                "**Forward any message** from the source channel to me here.\n\n"
+                "The bot assigned to this route must be a **member** of the source channel "
+                "(admin not required for public channels).\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("view_src_"):
+            source_id = int(data.split("_")[2])
+            src = get_source(db, source_id)
+            if src:
+                label = src.title or str(src.chat_id)
+                await callback_query.message.edit_text(
+                    f"**Source: {label}**\n`ID: {src.chat_id}`",
+                    reply_markup=source_item_menu(source_id)
+                )
+
+        elif data.startswith("confirm_del_src_"):
+            source_id = int(data.split("_")[3])
+            src   = get_source(db, source_id)
+            label = (src.title or str(src.chat_id)) if src else "Unknown"
+            await callback_query.message.edit_text(
+                f"Are you sure you want to remove source **{label}**?\n"
+                "This will also remove it from all route configurations.",
+                reply_markup=confirm_delete_menu(f"do_del_src_{source_id}", "manage_sources")
+            )
+
+        elif data.startswith("do_del_src_"):
+            source_id = int(data.split("_")[3])
+            delete_source(db, source_id)
+            sources = get_user_sources(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"Source deleted.\n\n**Source Channels** — {len(sources)} remaining",
+                reply_markup=manage_sources_menu(sources)
+            )
+
+        # ── DESTINATIONS ───────────────────────────────────────────────────────
+        elif data == "manage_destinations":
+            sm.clear_state(user_id)
+            dests = get_user_destinations(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"**Destination Channels** — {len(dests)} added\n\n"
+                "Select a destination to remove it, or add a new one.",
+                reply_markup=manage_destinations_menu(dests)
+            )
+
+        elif data == "add_destination":
+            sm.set_state(user_id, sm.STATE_ADD_DEST, {"db_user_id": db_user.id})
+            await callback_query.message.edit_text(
+                "**Add Destination Channel**\n\n"
+                "**Forward any message** from the destination channel to me here.\n\n"
+                "The bot assigned to this route must be an **admin** in the destination channel "
+                "with 'Post Messages' permission.\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("view_dst_"):
+            dest_id = int(data.split("_")[2])
+            dst = get_destination(db, dest_id)
+            if dst:
+                label = dst.title or str(dst.chat_id)
+                await callback_query.message.edit_text(
+                    f"**Destination: {label}**\n`ID: {dst.chat_id}`",
+                    reply_markup=dest_item_menu(dest_id)
+                )
+
+        elif data.startswith("confirm_del_dst_"):
+            dest_id = int(data.split("_")[3])
+            dst   = get_destination(db, dest_id)
+            label = (dst.title or str(dst.chat_id)) if dst else "Unknown"
+            await callback_query.message.edit_text(
+                f"Are you sure you want to remove destination **{label}**?",
+                reply_markup=confirm_delete_menu(f"do_del_dst_{dest_id}", "manage_destinations")
+            )
+
+        elif data.startswith("do_del_dst_"):
+            dest_id = int(data.split("_")[3])
+            delete_destination(db, dest_id)
+            dests = get_user_destinations(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"Destination deleted.\n\n**Destinations** — {len(dests)} remaining",
+                reply_markup=manage_destinations_menu(dests)
+            )
+
+        # ── ACCOUNTS ───────────────────────────────────────────────────────────
+        elif data == "manage_accounts":
+            sm.clear_state(user_id)
+            accounts = get_user_accounts(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"**Bots / Userbots** — {len(accounts)} connected\n\n"
+                "These are the bots/userbots that will do the actual forwarding.\n"
+                "Select one to remove it, or add a new one.",
+                reply_markup=manage_accounts_menu(accounts)
+            )
+
+        elif data == "add_account_bot":
+            sm.set_state(user_id, sm.STATE_ADD_BOT_TOKEN, {"db_user_id": db_user.id})
+            await callback_query.message.edit_text(
+                "**Add Forwarding Bot**\n\n"
+                "Send me the **Bot Token** of the bot that will do the forwarding.\n"
+                "Get it from @BotFather.\n\n"
+                "Format: `1234567890:AAHxxxxxxxx`\n\n"
+                "This bot must be:\n"
+                "  - A **member** of all source channels\n"
+                "  - An **admin** in all destination channels\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data == "add_account_user":
+            sm.set_state(user_id, sm.STATE_ADD_USERBOT_SESSION, {"db_user_id": db_user.id})
+            await callback_query.message.edit_text(
+                "**Add Userbot Session**\n\n"
+                "Send me the **Pyrogram session string** for the userbot.\n"
+                "Generate one by running `generate_session.py` on your machine.\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("view_acc_"):
+            account_id = int(data.split("_")[2])
+            acc = get_account(db, account_id)
+            if acc:
+                kind = "Bot" if acc.is_bot else "Userbot"
+                await callback_query.message.edit_text(
+                    f"**{kind}: {acc.name}**\n\n"
+                    f"Test if this {kind.lower()} is connected and can send messages by tapping the button below.",
+                    reply_markup=account_item_menu(account_id)
+                )
+
+        elif data.startswith("confirm_del_acc_"):
+            account_id = int(data.split("_")[3])
+            acc   = get_account(db, account_id)
+            label = acc.name if acc else "Unknown"
+            await callback_query.message.edit_text(
+                f"Remove account **{label}**? This will unassign it from any routes using it.",
+                reply_markup=confirm_delete_menu(f"do_del_acc_{account_id}", "manage_accounts")
+            )
+
+        elif data.startswith("do_del_acc_"):
+            account_id = int(data.split("_")[3])
+            delete_account(db, account_id)
+            accounts = get_user_accounts(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"Account removed.\n\n**Accounts** — {len(accounts)} remaining",
+                reply_markup=manage_accounts_menu(accounts)
+            )
+
+        elif data.startswith("test_acc_"):
+            account_id = int(data.split("_")[2])
+            acc = get_account(db, account_id)
+            if not acc:
+                await callback_query.answer("Account not found.", show_alert=True)
+                return
+
+            await callback_query.answer("Testing connection...", show_alert=False)
+            
+            # Temporary status message
+            await callback_query.message.edit_text(
+                f"⚡ **Testing connection for {acc.name}...**\n"
+                f"Attempting to send a test message to you...",
+                reply_markup=None
+            )
+            
+            try:
+                from clients_manager import send_test_message
+                await send_test_message(acc, user_id)
+                
+                await callback_query.message.edit_text(
+                    f"✅ **Test Connection Successful!**\n\n"
+                    f"A test message was successfully sent to you from **{acc.name}**.\n\n"
+                    f"If you did not receive it, make sure you have started/unblocked "
+                    f"the bot (**{acc.name}**) by sending /start to it first.",
+                    reply_markup=account_item_menu(account_id)
+                )
+            except Exception as e:
+                await callback_query.message.edit_text(
+                    f"❌ **Test Connection Failed**\n\n"
+                    f"Error: `{str(e)}`\n\n"
+                    f"**Troubleshooting:**\n"
+                    f"1. Make sure you have started a chat with the bot (**{acc.name}**) by sending /start to it.\n"
+                    f"2. Check if the token/session string is correct.\n"
+                    f"3. Make sure your internet connection or proxy is working.",
+                    reply_markup=account_item_menu(account_id)
+                )
+
+        # ── MAPPINGS LIST ──────────────────────────────────────────────────────
+        elif data == "manage_mappings":
+            sm.clear_state(user_id)
+            mappings = get_user_mappings(db, db_user.id)
+            sources  = get_user_sources(db, db_user.id)
+            dests    = get_user_destinations(db, db_user.id)
+
+            if not sources or not dests:
+                missing = []
+                if not sources: missing.append("at least 1 source channel")
+                if not dests:   missing.append("at least 1 destination channel")
+                await callback_query.answer(
+                    "Please add " + " and ".join(missing) + " first.",
+                    show_alert=True
+                )
+                return
+
+            await callback_query.message.edit_text(
+                f"**Route Configurations** — {len(mappings)} created\n\n"
+                "Each route links sources to destinations with its own forwarding bot and filters.",
+                reply_markup=manage_mappings_menu(mappings)
+            )
+
+        elif data == "create_mapping":
+            sm.set_state(user_id, sm.STATE_CREATE_MAPPING, {"db_user_id": db_user.id})
+            await callback_query.message.edit_text(
+                "**Create New Route Config**\n\n"
+                "Send me a **name** for this route.\n"
+                "Example: `HD Movies Route`\n\n"
+                "Send /cancel to go back."
+            )
+
+        # ── MAPPING DETAIL ─────────────────────────────────────────────────────
+        elif data.startswith("edit_map_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            if mapping:
+                await callback_query.message.edit_text(
+                    _format_mapping_text(mapping),
+                    reply_markup=edit_mapping_menu(mapping)
+                )
+
+        elif data.startswith("test_map_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            if not mapping or not mapping.account_id:
+                await callback_query.answer("No bot/userbot assigned to this route.", show_alert=True)
+                return
+
+            acc = get_account(db, mapping.account_id)
+            if not acc:
+                await callback_query.answer("Assigned bot not found.", show_alert=True)
+                return
+
+            await callback_query.answer("Testing channel connections...", show_alert=False)
+
+            await callback_query.message.edit_text(
+                f"⚡ **Testing connection for {acc.name}...**\n\n"
+                f"1. Starting session...\n"
+                f"2. Sending test messages to source & destination channels...\n"
+                f"Please wait. This may take a few seconds.",
+                reply_markup=None
+            )
+
+            try:
+                from clients_manager import send_mapping_test
+                results = await send_mapping_test(mapping, acc, user_id)
+
+                # Format the results text
+                lines = [
+                    f"📢 **Channel Connection Test Results**",
+                    f"Route: `{mapping.name}`",
+                    f"Bot/Userbot: **{acc.name}**",
+                    ""
+                ]
+
+                lines.append("📥 **Source Channels:**")
+                if not results["sources"]:
+                    lines.append("  _No source channels configured_")
+                for src in results["sources"]:
+                    status = "✅ Sent" if src["success"] else "⚠️ Restricted"
+                    err_info = f" ({src['error']})" if src["error"] else ""
+                    lines.append(f"  • `{src['title']}`: {status}{err_info}")
+                    if src["error"] and ("write" in src["error"].lower() or "forbidden" in src["error"].lower()):
+                        lines.append("    _(Note: Read-only is normal for source channels if posting is restricted)_")
+
+                lines.append("")
+                lines.append("📤 **Destination Channels:**")
+                if not results["destinations"]:
+                    lines.append("  _No destination channels configured_")
+                for dst in results["destinations"]:
+                    status = "✅ Sent" if dst["success"] else "❌ Failed"
+                    err_info = f" ({dst['error']})" if dst["error"] else ""
+                    lines.append(f"  • `{dst['title']}`: {status}{err_info}")
+                    if dst["error"]:
+                        lines.append("    _(Error: Bot must be an admin with post permissions in destination channels)_")
+
+                text_report = "\n".join(lines)
+
+                await callback_query.message.edit_text(
+                    text_report,
+                    reply_markup=edit_mapping_menu(mapping)
+                )
+            except Exception as e:
+                await callback_query.message.edit_text(
+                    f"❌ **Channel Test Failed**\n\n"
+                    f"Error: `{str(e)}`\n\n"
+                    f"Make sure the bot/userbot token/session is valid and started.",
+                    reply_markup=edit_mapping_menu(mapping)
+                )
+
+        # ── SOURCES MULTI-SELECT ───────────────────────────────────────────────
+        elif data.startswith("map_src_"):
+            mapping_id  = int(data.split("_")[2])
+            all_sources = get_user_sources(db, db_user.id)
+            selected    = get_mapping_source_ids(db, mapping_id)
+            await callback_query.message.edit_text(
+                "**Select Source Channels**\n\nTap to toggle then tap Save.",
+                reply_markup=select_sources_menu(all_sources, selected, mapping_id)
+            )
+
+        elif data.startswith("toggle_msrc_"):
+            parts      = data.split("_")
+            source_id  = int(parts[2])
+            mapping_id = int(parts[3])
+            selected   = get_mapping_source_ids(db, mapping_id)
+            if source_id in selected:
+                selected.remove(source_id)
+            else:
+                selected.append(source_id)
+            set_mapping_sources(db, mapping_id, selected)
+            all_sources = get_user_sources(db, db_user.id)
+            await callback_query.message.edit_reply_markup(
+                reply_markup=select_sources_menu(all_sources, selected, mapping_id)
+            )
+
+        elif data.startswith("done_msrc_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        # ── DESTINATIONS MULTI-SELECT ──────────────────────────────────────────
+        elif data.startswith("map_dst_"):
+            mapping_id = int(data.split("_")[2])
+            all_dests  = get_user_destinations(db, db_user.id)
+            selected   = get_mapping_dest_ids(db, mapping_id)
+            await callback_query.message.edit_text(
+                "**Select Destination Channels**\n\nTap to toggle then tap Save.",
+                reply_markup=select_dests_menu(all_dests, selected, mapping_id)
+            )
+
+        elif data.startswith("toggle_mdst_"):
+            parts      = data.split("_")
+            dest_id    = int(parts[2])
+            mapping_id = int(parts[3])
+            selected   = get_mapping_dest_ids(db, mapping_id)
+            if dest_id in selected:
+                selected.remove(dest_id)
+            else:
+                selected.append(dest_id)
+            set_mapping_destinations(db, mapping_id, selected)
+            all_dests = get_user_destinations(db, db_user.id)
+            await callback_query.message.edit_reply_markup(
+                reply_markup=select_dests_menu(all_dests, selected, mapping_id)
+            )
+
+        elif data.startswith("done_mdst_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        # ── ACCOUNT PICKER ─────────────────────────────────────────────────────
+        elif data.startswith("map_acc_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            accounts   = get_user_accounts(db, db_user.id)
+            await callback_query.message.edit_text(
+                "**Assign Forwarding Bot / Userbot**\n\n"
+                "Select which bot/userbot will handle forwarding for this route:",
+                reply_markup=select_account_menu(
+                    accounts, mapping_id, mapping.account_id if mapping else None
+                )
+            )
+
+        elif data.startswith("set_macc_"):
+            parts      = data.split("_")
+            account_id = int(parts[2])
+            mapping_id = int(parts[3])
+            update_mapping_account(db, mapping_id, account_id)
+            mapping = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        # ── FILTERS ────────────────────────────────────────────────────────────
+        elif data.startswith("map_filters_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            if mapping and mapping.filters:
+                await callback_query.message.edit_text(
+                    f"**Filters for: {mapping.name}**\n\n"
+                    "Toggle media types or configure keyword filters.",
+                    reply_markup=filters_menu(mapping_id, mapping.filters)
+                )
+
+        elif data.startswith("f_toggle_"):
+            parts      = data.split("_")
+            media_type = parts[2]
+            mapping_id = int(parts[3])
+            field_map  = {
+                "photo":   "allow_photos",
+                "video":   "allow_videos",
+                "doc":     "allow_documents",
+                "audio":   "allow_audio",
+                "voice":   "allow_voice",
+                "link":    "allow_links",
+                "text":    "allow_text",
+                "sticker": "allow_stickers",
+                "tag":     "forward_tag",
+            }
+            if media_type in field_map:
+                f = toggle_filter_field(db, mapping_id, field_map[media_type])
+                await callback_query.message.edit_reply_markup(
+                    reply_markup=filters_menu(mapping_id, f)
+                )
+
+        # ── DOC TYPES ──────────────────────────────────────────────────────────
+        elif data.startswith("f_doctypes_"):
+            mapping_id = int(data.split("_")[2])
+            f = get_filter(db, mapping_id)
+            await callback_query.message.edit_text(
+                "**File Type Filter**\n\n"
+                "Select extensions to ALLOW. If none selected, all file types are forwarded.\n"
+                "Checked = this type will be forwarded.",
+                reply_markup=doc_types_menu(mapping_id, f)
+            )
+
+        elif data.startswith("f_dt_clear_"):
+            mapping_id = int(data.split("_")[3])
+            f = get_filter(db, mapping_id)
+            if f:
+                f.doc_types = []
+                db.commit()
+            f = get_filter(db, mapping_id)
+            await callback_query.message.edit_reply_markup(
+                reply_markup=doc_types_menu(mapping_id, f)
+            )
+
+        elif data.startswith("f_dt_"):
+            parts      = data.split("_")
+            ext        = "." + parts[2]
+            mapping_id = int(parts[3])
+            f = toggle_doc_type(db, mapping_id, ext)
+            await callback_query.message.edit_reply_markup(
+                reply_markup=doc_types_menu(mapping_id, f)
+            )
+
+        # ── WHITELIST / BLACKLIST ──────────────────────────────────────────────
+        elif data.startswith("f_white_"):
+            mapping_id = int(data.split("_")[2])
+            f     = get_filter(db, mapping_id)
+            words = list(f.whitelist_words or [])
+            word_display = _format_word_list(words)
+            await callback_query.message.edit_text(
+                "**Whitelist Words**\n\n"
+                "Messages are forwarded ONLY if they contain at least one of these words.\n"
+                "_(Empty = allow all messages)_\n\n"
+                + word_display,
+                reply_markup=word_list_menu(mapping_id, "white", words)
+            )
+
+        elif data.startswith("f_black_"):
+            mapping_id = int(data.split("_")[2])
+            f     = get_filter(db, mapping_id)
+            words = list(f.blacklist_words or [])
+            word_display = _format_word_list(words)
+            await callback_query.message.edit_text(
+                "**Blacklist Words**\n\n"
+                "Messages containing ANY of these words will be blocked.\n\n"
+                + word_display,
+                reply_markup=word_list_menu(mapping_id, "black", words)
+            )
+
+        elif data.startswith("f_word_add_"):
+            parts      = data.split("_")
+            list_type  = parts[3]
+            mapping_id = int(parts[4])
+            state      = (sm.STATE_ADD_WHITELIST_WORD if list_type == "white"
+                          else sm.STATE_ADD_BLACKLIST_WORD)
+            sm.set_state(user_id, state, {"mapping_id": mapping_id, "list_type": list_type})
+            label = "whitelist" if list_type == "white" else "blacklist"
+            # Show existing words so user can copy and append
+            f = get_filter(db, mapping_id)
+            existing = list((f.whitelist_words if list_type == "white" else f.blacklist_words) or [])
+            word_display = _format_word_list(existing)
+            await callback_query.message.edit_text(
+                f"**Add to {label.title()}**\n\n"
+                f"Type one or more words separated by commas.\n"
+                f"Example: `hello, world, test`\n"
+                f"_(Not case-sensitive)_\n\n"
+                f"Current {label} words:\n{word_display}\n\n"
+                f"Send /cancel to go back."
+            )
+
+        elif data.startswith("f_word_clear_"):
+            parts      = data.split("_")
+            list_type  = parts[3]
+            mapping_id = int(parts[4])
+            words = []
+            if list_type == "white":
+                update_whitelist(db, mapping_id, [])
+            else:
+                update_blacklist(db, mapping_id, [])
+            label = "Whitelist" if list_type == "white" else "Blacklist"
+            await callback_query.message.edit_text(
+                f"**{label} Words**\n\nAll {label.lower()} words cleared.\n\n"
+                + _format_word_list([]),
+                reply_markup=word_list_menu(mapping_id, list_type, words)
+            )
+
+        elif data.startswith("f_delword_"):
+            parts      = data.split("_")
+            list_type  = parts[2]
+            word_idx   = int(parts[3])
+            mapping_id = int(parts[4])
+            f = get_filter(db, mapping_id)
+            if list_type == "white":
+                words = list(f.whitelist_words or [])
+                if 0 <= word_idx < len(words):
+                    words.pop(word_idx)
+                update_whitelist(db, mapping_id, words)
+                title = "Whitelist Words"
+                desc  = "Messages are forwarded ONLY if they contain at least one of these words.\n_(Empty = allow all messages)_"
+            else:
+                words = list(f.blacklist_words or [])
+                if 0 <= word_idx < len(words):
+                    words.pop(word_idx)
+                update_blacklist(db, mapping_id, words)
+                title = "Blacklist Words"
+                desc  = "Messages containing ANY of these words will be blocked."
+            word_display = _format_word_list(words)
+            await callback_query.message.edit_text(
+                f"**{title}**\n\n{desc}\n\n{word_display}",
+                reply_markup=word_list_menu(mapping_id, list_type, words)
+            )
+
+        # ── START / STOP LIVE ──────────────────────────────────────────────────
+        elif data.startswith("start_live_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+
+            if not mapping:
+                await callback_query.answer("Mapping not found.", show_alert=True)
+                return
+
+            errors = []
+            if not mapping.source_links:      errors.append("- No source channels selected")
+            if not mapping.destination_links: errors.append("- No destination channels selected")
+            if not mapping.account_id:        errors.append("- No forwarding bot/userbot assigned")
+
+            if errors:
+                await callback_query.answer(
+                    "Cannot start — please fix:\n" + "\n".join(errors),
+                    show_alert=True
+                )
+                return
+
+            account = get_account(db, mapping.account_id)
+            await start_mapping_client(mapping, account)
+            update_mapping_status(db, mapping_id, True)
+            mapping = get_mapping(db, mapping_id)
+
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+            await callback_query.answer("Live forwarding started!", show_alert=False)
+
+        elif data.startswith("stop_live_"):
+            mapping_id = int(data.split("_")[2])
+            stop_mapping_client(mapping_id)
+            update_mapping_status(db, mapping_id, False)
+            mapping = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+            await callback_query.answer("Live forwarding stopped.", show_alert=False)
+
+        # ── DELETE MAPPING ─────────────────────────────────────────────────────
+        elif data.startswith("delete_map_"):
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            name = mapping.name if mapping else "Unknown"
+            await callback_query.message.edit_text(
+                f"Are you sure you want to delete route **{name}**?\n"
+                "All filters and settings for this route will be permanently removed.",
+                reply_markup=confirm_delete_menu(
+                    f"confirm_del_map_{mapping_id}", f"edit_map_{mapping_id}"
+                )
+            )
+
+        elif data.startswith("confirm_del_map_"):
+            mapping_id = int(data.split("_")[3])
+            stop_mapping_client(mapping_id)
+            delete_mapping(db, mapping_id)
+            mappings = get_user_mappings(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"Route deleted.\n\n**Route Configurations** — {len(mappings)} remaining",
+                reply_markup=manage_mappings_menu(mappings)
+            )
+
+        else:
+            await callback_query.answer("Not implemented yet.", show_alert=True)
+
+    except Exception as e:
+        print(f"[Callback Error] data={data} error={e}")
+        import traceback; traceback.print_exc()
+        try:
+            await callback_query.answer(f"Error: {str(e)[:100]}", show_alert=True)
+        except Exception:
+            pass
+    finally:
+        db.close()
+
+
+# ─── UNIFIED MESSAGE HANDLER ───────────────────────────────────────────────────
+
+async def handle_user_message(client, message):
+    """
+    Handles ALL incoming private messages when the user is in a flow:
+      - Plain text  → used for naming, bot tokens, words
+      - Forwarded messages → used for adding source/destination channels
+                             (reads forward_from_chat automatically, no ID needed)
+    """
+    user_id = message.from_user.id
+    if not _is_authorized(user_id):
+        return
+
+    text  = (message.text or "").strip()
+    state = sm.get_state_name(user_id)
+    data  = sm.get_state_data(user_id)
+
+    if not state:
+        return  # Not in any active flow
+
+    # Cancel command
+    if text.lower() in ("/cancel", "cancel"):
+        sm.clear_state(user_id)
+        await message.reply("Cancelled. Use /start to return to the menu.")
+        return
+
+    db = get_session()
+    try:
+        db_user = get_user_by_telegram_id(db, user_id)
+        if not db_user:
+            sm.clear_state(user_id)
+            await message.reply("Please send /start first.")
+            return
+
+        # ── ADD SOURCE ─────────────────────────────────────────────────────────
+        if state == sm.STATE_ADD_SOURCE:
+            chat_id, title = _extract_forward_chat(message)
+            if chat_id is None:
+                await message.reply(
+                    "Please **forward a message** from the source channel to me.\n"
+                    "Do not type anything — just forward a message directly.\n\n"
+                    "Send /cancel to go back."
+                )
+                return
+            add_source(db, db_user.id, chat_id, title)
+            sm.clear_state(user_id)
+            sources = get_user_sources(db, db_user.id)
+            await message.reply(
+                f"Source added: **{title}**\n`{chat_id}`\n\n"
+                f"You now have **{len(sources)}** source(s).",
+                reply_markup=manage_sources_menu(sources)
+            )
+
+        # ── ADD DESTINATION ────────────────────────────────────────────────────
+        elif state == sm.STATE_ADD_DEST:
+            chat_id, title = _extract_forward_chat(message)
+            if chat_id is None:
+                await message.reply(
+                    "Please **forward a message** from the destination channel to me.\n"
+                    "Do not type anything — just forward a message directly.\n\n"
+                    "Send /cancel to go back."
+                )
+                return
+            add_destination(db, db_user.id, chat_id, title)
+            sm.clear_state(user_id)
+            dests = get_user_destinations(db, db_user.id)
+            await message.reply(
+                f"Destination added: **{title}**\n`{chat_id}`\n\n"
+                f"You now have **{len(dests)}** destination(s).",
+                reply_markup=manage_destinations_menu(dests)
+            )
+
+        # ── ADD BOT TOKEN ──────────────────────────────────────────────────────
+        elif state == sm.STATE_ADD_BOT_TOKEN:
+            token = text.strip()
+            if ":" not in token or len(token) < 30:
+                await message.reply(
+                    "That doesn't look like a valid bot token.\n"
+                    "Format: `1234567890:AAHxxxxxxxxxxxxxxxx`\n\n"
+                    "Try again or send /cancel."
+                )
+                return
+            # Validate via HTTP API — does NOT start the bot, no startup message sent
+            bot_name = await _validate_bot_token(token)
+            if not bot_name:
+                await message.reply(
+                    "Could not verify that bot token. Make sure it is correct.\n\n"
+                    "Try again or send /cancel."
+                )
+                return
+            add_account(db, db_user.id, bot_name, token, is_bot=True)
+            sm.clear_state(user_id)
+            accounts = get_user_accounts(db, db_user.id)
+            await message.reply(
+                f"Bot added: **{bot_name}**\n\n"
+                f"You now have **{len(accounts)}** account(s).",
+                reply_markup=manage_accounts_menu(accounts)
+            )
+
+        # ── ADD USERBOT SESSION ────────────────────────────────────────────────
+        elif state == sm.STATE_ADD_USERBOT_SESSION:
+            session_string = text.strip()
+            if len(session_string) < 100:
+                await message.reply(
+                    "That doesn't look like a valid Pyrogram session string.\n\n"
+                    "Try again or send /cancel."
+                )
+                return
+            add_account(db, db_user.id, "Userbot", session_string, is_bot=False)
+            sm.clear_state(user_id)
+            accounts = get_user_accounts(db, db_user.id)
+            await message.reply(
+                f"Userbot session added.\n\nYou now have **{len(accounts)}** account(s).",
+                reply_markup=manage_accounts_menu(accounts)
+            )
+
+        # ── CREATE MAPPING ─────────────────────────────────────────────────────
+        elif state == sm.STATE_CREATE_MAPPING:
+            name = text.strip()
+            if not name:
+                await message.reply("Name cannot be empty. Try again or send /cancel.")
+                return
+            mapping = create_mapping(db, db_user.id, name)
+            sm.clear_state(user_id)
+            await message.reply(
+                f"Route **{name}** created! Now configure it:",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        # ── ADD WHITELIST WORD(S) ──────────────────────────────────────────────
+        elif state == sm.STATE_ADD_WHITELIST_WORD:
+            mapping_id = data.get("mapping_id")
+            # Accept comma-separated list of words
+            new_words = [w.strip().lower() for w in text.split(",") if w.strip()]
+            if not new_words:
+                await message.reply("Please type at least one word. Try again or send /cancel.")
+                return
+            f = get_filter(db, mapping_id)
+            words = list(f.whitelist_words or [])
+            added = []
+            for w in new_words:
+                if w not in words:  # case-insensitive dedup (stored lowercase)
+                    words.append(w)
+                    added.append(w)
+            update_whitelist(db, mapping_id, words)
+            sm.clear_state(user_id)
+            added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
+            word_display = _format_word_list(words)
+            await message.reply(
+                f"Added: {added_text}\n\n"
+                f"**Whitelist Words**\n\n"
+                f"Messages are forwarded ONLY if they contain at least one of these words.\n"
+                f"_(Empty = allow all messages)_\n\n"
+                + word_display,
+                reply_markup=word_list_menu(mapping_id, "white", words)
+            )
+
+        # ── ADD BLACKLIST WORD(S) ──────────────────────────────────────────────
+        elif state == sm.STATE_ADD_BLACKLIST_WORD:
+            mapping_id = data.get("mapping_id")
+            # Accept comma-separated list of words
+            new_words = [w.strip().lower() for w in text.split(",") if w.strip()]
+            if not new_words:
+                await message.reply("Please type at least one word. Try again or send /cancel.")
+                return
+            f = get_filter(db, mapping_id)
+            words = list(f.blacklist_words or [])
+            added = []
+            for w in new_words:
+                if w not in words:
+                    words.append(w)
+                    added.append(w)
+            update_blacklist(db, mapping_id, words)
+            sm.clear_state(user_id)
+            added_text = ", ".join(f"`{w}`" for w in added) if added else "_(all already existed)_"
+            word_display = _format_word_list(words)
+            await message.reply(
+                f"Added: {added_text}\n\n"
+                f"**Blacklist Words**\n\n"
+                f"Messages containing ANY of these words will be blocked.\n\n"
+                + word_display,
+                reply_markup=word_list_menu(mapping_id, "black", words)
+            )
+
+    except Exception as e:
+        print(f"[Text Handler Error] state={state} error={e}")
+        import traceback; traceback.print_exc()
+        await message.reply(f"Something went wrong: {str(e)[:200]}")
+    finally:
+        db.close()
+
+
+# ─── HELPER FUNCTIONS ──────────────────────────────────────────────────────────
+
+def _extract_forward_chat(message):
+    """
+    Extract chat_id and title from a forwarded message.
+    Works for forwarded channel posts and group messages.
+    Returns (chat_id, title) or (None, None).
+    """
+    # Forwarded from a channel or supergroup
+    fwd_chat = getattr(message, "forward_from_chat", None)
+    if fwd_chat:
+        chat_id = fwd_chat.id
+        title   = fwd_chat.title or fwd_chat.username or str(fwd_chat.id)
+        return chat_id, title
+
+    # Forwarded from a hidden user (anonymous admin, etc.) with sender_chat
+    sender_chat = getattr(message, "sender_chat", None)
+    if sender_chat:
+        chat_id = sender_chat.id
+        title   = sender_chat.title or sender_chat.username or str(sender_chat.id)
+        return chat_id, title
+
+    return None, None
+
+
+async def _validate_bot_token(token: str) -> str | None:
+    """
+    Validate a bot token using the Telegram HTTP Bot API (getMe).
+    This does NOT start a Pyrogram client, so no startup message is sent.
+    Returns the bot's display name or None if invalid.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=10) as http:
+            r = await http.get(f"https://api.telegram.org/bot{token}/getMe")
+            data = r.json()
+            if data.get("ok"):
+                me = data["result"]
+                return f"@{me['username']}" if me.get("username") else me.get("first_name", "Bot")
+    except Exception as e:
+        print(f"[validate_bot_token] Error: {e}")
+    return None
+
+
+def _format_word_list(words: list) -> str:
+    """
+    Format a word list as a copyable monospace block.
+    
+    - If empty: shows a placeholder
+    - If words exist: shows them comma-separated in a code block
+      so the user can tap to copy the full list and append new words.
+    
+    Example output:
+        `word1, word2, word3`
+        _(tap to copy — then add new words with commas)_
+    """
+    if not words:
+        return "_No words added yet._"
+    csv = ", ".join(words)
+    return f"`{csv}`\n_Tap above to copy — add new words separated by commas_"
+

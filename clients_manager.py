@@ -1,0 +1,297 @@
+from pyrogram import Client
+from forwarder.message_handler import handle_new_message
+import config
+
+# Active forwarding clients: { mapping_id: pyrogram.Client }
+_active_clients: dict = {}
+
+
+def _fix_chat_id(chat_id: int) -> int:
+    """
+    Returns the chat_id directly. Previously modified newer Telegram channel IDs
+    starting with -1003, but this corrupted valid 12-digit IDs.
+    """
+    return chat_id
+
+
+def is_mapping_running(mapping_id: int) -> bool:
+    return mapping_id in _active_clients
+
+
+async def start_mapping_client(mapping, account):
+    """
+    Start a Pyrogram client for a given mapping.
+    Pre-resolves all source and destination peers so Pyrogram
+    can forward messages without 'Peer id invalid' errors.
+    """
+    if mapping.id in _active_clients:
+        print(f"[ClientsManager] Mapping {mapping.id} already running.")
+        return
+
+    session_name = f"mapping_{mapping.id}_acc_{account.id}"
+
+    if account.is_bot:
+        client = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            bot_token=account.session_string,
+            in_memory=True,
+        )
+    else:
+        client = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            session_string=account.session_string,
+            in_memory=True,
+        )
+
+    _mapping_id = mapping.id
+
+    @client.on_message()
+    async def _on_message(cli, message):
+        await handle_new_message(cli, message, _mapping_id)
+
+    await client.start()
+
+    # ── Pre-resolve all source and destination peers ───────────────────────────
+    # This is critical for bots: Pyrogram must know about a channel
+    # before it can send messages to it. get_chat() populates the session cache.
+    all_chat_ids = (
+        [sl.source.chat_id for sl in mapping.source_links] +
+        [dl.destination.chat_id for dl in mapping.destination_links]
+    )
+    for chat_id in all_chat_ids:
+        fixed_id = _fix_chat_id(chat_id)
+        if not account.is_bot:
+            try:
+                await client.join_chat(fixed_id)
+                print(f"[ClientsManager] Userbot joined/verified chat: {fixed_id}")
+            except Exception as je:
+                je_str = str(je)
+                if "USER_ALREADY_PARTICIPANT" in je_str or "UserAlreadyParticipant" in je_str:
+                    print(f"[ClientsManager] Userbot already in chat: {fixed_id}")
+                else:
+                    print(f"[ClientsManager] Userbot join_chat warning for {fixed_id}: {je}")
+        try:
+            chat = await client.get_chat(fixed_id)
+            print(f"[ClientsManager] Resolved: {chat.title} ({fixed_id})")
+        except Exception as e:
+            print(f"[ClientsManager] Warning: could not resolve {fixed_id}: {e}")
+
+    client.account_id = account.id
+    _active_clients[mapping.id] = client
+    print(f"[ClientsManager] Mapping {mapping.id} started (account: {account.name})")
+
+
+def stop_mapping_client(mapping_id: int):
+    if mapping_id not in _active_clients:
+        return
+
+    client = _active_clients.pop(mapping_id)
+
+    import asyncio
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            asyncio.ensure_future(client.stop())
+        else:
+            loop.run_until_complete(client.stop())
+    except Exception as e:
+        print(f"[ClientsManager] Error stopping mapping {mapping_id}: {e}")
+
+    print(f"[ClientsManager] Mapping {mapping_id} stopped.")
+
+
+async def stop_all_clients():
+    for mapping_id in list(_active_clients.keys()):
+        stop_mapping_client(mapping_id)
+
+
+async def send_test_message(account, target_user_id: int) -> bool:
+    """
+    Send a test message to target_user_id from the given account.
+    If the account is already running in one of the active mappings,
+    it reuse the active client. Otherwise, it starts a temporary
+    client, sends the message, and stops it.
+    """
+    # Try to find if there is an active client for this account
+    for cli in _active_clients.values():
+        if getattr(cli, "account_id", None) == account.id:
+            await cli.send_message(
+                chat_id=target_user_id,
+                text=(
+                    f"👋 **Test Connection Successful!**\n\n"
+                    f"This is a test message from the bot/userbot **{account.name}**.\n"
+                    f"Status: **Running & Connected** 🟢"
+                )
+            )
+            return True
+
+    # Otherwise, start a temporary client
+    session_name = f"test_temp_{account.id}"
+    if account.is_bot:
+        temp_client = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            bot_token=account.session_string,
+            in_memory=True,
+        )
+    else:
+        temp_client = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            session_string=account.session_string,
+            in_memory=True,
+        )
+
+    await temp_client.start()
+    try:
+        await temp_client.send_message(
+            chat_id=target_user_id,
+            text=(
+                f"👋 **Test Connection Successful!**\n\n"
+                f"This is a test message from the bot/userbot **{account.name}**.\n"
+                f"Status: **Connected (Temporary session)** 🟡"
+            )
+        )
+        return True
+    finally:
+        await temp_client.stop()
+
+
+async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
+    """
+    Send a test message to all configured source and destination channels
+    for a mapping, using either the active client or a temporary client.
+    Returns a dict with lists of source and destination test results.
+    """
+    # 1. Find active client or create temporary one
+    client = None
+    is_temp = False
+    for cli in _active_clients.values():
+        if getattr(cli, "account_id", None) == account.id:
+            client = cli
+            break
+
+    if not client:
+        is_temp = True
+        session_name = f"test_temp_{account.id}"
+        if account.is_bot:
+            client = Client(
+                session_name,
+                api_id=config.API_ID,
+                api_hash=config.API_HASH,
+                bot_token=account.session_string,
+                in_memory=True,
+            )
+        else:
+            client = Client(
+                session_name,
+                api_id=config.API_ID,
+                api_hash=config.API_HASH,
+                session_string=account.session_string,
+                in_memory=True,
+            )
+        await client.start()
+
+    results = {"sources": [], "destinations": []}
+
+    try:
+        # Pre-resolve peers if they aren't already resolved
+        all_chat_ids = (
+            [sl.source.chat_id for sl in mapping.source_links] +
+            [dl.destination.chat_id for dl in mapping.destination_links]
+        )
+        for chat_id in all_chat_ids:
+            fixed_id = _fix_chat_id(chat_id)
+            if not account.is_bot:
+                try:
+                    await client.join_chat(fixed_id)
+                except Exception:
+                    pass
+            try:
+                await client.get_chat(fixed_id)
+            except Exception:
+                pass
+
+        # Test Sources
+        for sl in mapping.source_links:
+            source = sl.source
+            label = source.title or str(source.chat_id)
+            fixed_id = _fix_chat_id(source.chat_id)
+            try:
+                # Source channel only requires read verification
+                await client.get_chat(fixed_id)
+                results["sources"].append({
+                    "title": label,
+                    "chat_id": source.chat_id,
+                    "success": True,
+                    "error": None
+                })
+            except Exception as e:
+                results["sources"].append({
+                    "title": label,
+                    "chat_id": source.chat_id,
+                    "success": False,
+                    "error": str(e)
+                })
+
+        # Test Destinations
+        for dl in mapping.destination_links:
+            dest = dl.destination
+            label = dest.title or str(dest.chat_id)
+            fixed_id = _fix_chat_id(dest.chat_id)
+            try:
+                await client.send_message(
+                    chat_id=fixed_id,
+                    text=(
+                        f"⚡ **Auto-Forward Test Message**\n"
+                        f"Route: `{mapping.name}`\n"
+                        f"Role: **Destination Channel**\n"
+                        f"Status: Testing post permissions..."
+                    )
+                )
+                results["destinations"].append({
+                    "title": label,
+                    "chat_id": dest.chat_id,
+                    "success": True,
+                    "error": None
+                })
+            except Exception as e:
+                results["destinations"].append({
+                    "title": label,
+                    "chat_id": dest.chat_id,
+                    "success": False,
+                    "error": str(e)
+                })
+
+        # Also send a summary/confirmation to the admin
+        summary_text = (
+            f"👋 **Route Connection Test Finished**\n\n"
+            f"Route: `{mapping.name}`\n"
+            f"Assigned Bot: **{account.name}**\n"
+            f"Session: {'Running Live' if not is_temp else 'Temporary'}\n\n"
+            f"Test messages have been sent to your configured channels."
+        )
+        try:
+            await client.send_message(chat_id=target_user_id, text=summary_text)
+        except Exception:
+            pass
+
+    finally:
+        if is_temp:
+            await client.stop()
+
+    return results
+
+
+# Legacy helpers
+async def start_account_client(account, api_id, api_hash):
+    pass
+
+async def stop_account_client(account_id: int):
+    pass
