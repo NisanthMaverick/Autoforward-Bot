@@ -37,7 +37,7 @@ from ui.keyboards import (
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
     caption_settings_menu, remove_words_menu,
-    admin_access_menu, contact_admin_keyboard, status_keyboard,
+    admin_access_menu, contact_admin_keyboard, status_keyboard, admin_controls_menu,
 )
 
 
@@ -177,7 +177,16 @@ async def _handle_callback_query(client, callback_query):
                 reply_markup=welcome_keyboard()
             )
 
-        # ── ADMIN FUNCTIONS ───────────────────────────────────────────────────
+        elif data == "admin_controls":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can access this panel.", show_alert=True)
+                return
+            await callback_query.message.edit_text(
+                "🛠️ **Admin Controls & Tools**\n\n"
+                "Manage administrative tasks, monitor system status, and broadcast messages to users.",
+                reply_markup=admin_controls_menu()
+            )
+
         elif data == "bot_status":
             if user_id != config.ADMIN_USER_ID:
                 await callback_query.answer("Only the admin can view status.", show_alert=True)
@@ -1236,11 +1245,12 @@ async def handle_user_message(client, message):
                     return
 
                 elif state == sm.STATE_ADMIN_BROADCAST:
-                    is_adm = (user_id == config.ADMIN_USER_ID)
                     await _respond_or_edit(
                         client, message.chat.id, message, state_data,
-                        "❌ Cancelled. Returning to configuration menu.",
-                        reply_markup=main_menu(is_admin=is_adm)
+                        "❌ Broadcast cancelled.\n\n"
+                        "🛠️ **Admin Controls & Tools**\n\n"
+                        "Manage administrative tasks, monitor system status, and broadcast messages to users.",
+                        reply_markup=admin_controls_menu()
                     )
                     return
         except Exception as e:
@@ -1622,11 +1632,11 @@ async def handle_user_message(client, message):
                 f"Total targeted users: `{len(users)}`"
             )
             
-            is_adm = (user_id == config.ADMIN_USER_ID)
             await client.send_message(
                 chat_id=message.chat.id,
-                text=SETTINGS_TEXT,
-                reply_markup=main_menu(is_admin=is_adm)
+                text="🛠️ **Admin Controls & Tools**\n\n"
+                     "Manage administrative tasks, monitor system status, and broadcast messages to users.",
+                reply_markup=admin_controls_menu()
             )
             
             try:

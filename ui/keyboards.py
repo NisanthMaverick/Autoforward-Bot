@@ -19,9 +19,7 @@ def main_menu(is_admin: bool = False):
     ]
     if is_admin:
         buttons.append([
-            InlineKeyboardButton("📊 Status", callback_data="bot_status"),
-            InlineKeyboardButton("👥 Admin Access", callback_data="admin_access"),
-            InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")
+            InlineKeyboardButton("🛠️ Admin Controls", callback_data="admin_controls")
         ])
     buttons.append([InlineKeyboardButton("🔙 Back to Welcome Menu", callback_data="welcome_menu")])
     return InlineKeyboardMarkup(buttons)
@@ -31,11 +29,19 @@ def welcome_keyboard():
         [InlineKeyboardButton("⚙️ Settings Menu", callback_data="main_menu")]
     ])
 
+def admin_controls_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 Status", callback_data="bot_status"),
+         InlineKeyboardButton("👥 Admin Access", callback_data="admin_access")],
+        [InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")],
+        _back("main_menu")
+    ])
+
 def admin_access_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("➕ Authorize User ID", callback_data="admin_add_auth"),
          InlineKeyboardButton("➖ Revoke User ID",    callback_data="admin_revoke_auth")],
-        _back("main_menu")
+        _back("admin_controls")
     ])
 
 def contact_admin_keyboard():
@@ -47,7 +53,7 @@ def contact_admin_keyboard():
 
 def status_keyboard():
     return InlineKeyboardMarkup([
-        _back("main_menu")
+        _back("admin_controls")
     ])
 
 
