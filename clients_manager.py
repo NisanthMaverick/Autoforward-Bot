@@ -204,6 +204,8 @@ async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
         await client.start()
 
     results = {"sources": [], "destinations": []}
+    bot_display_name = account.name.lstrip('@')
+    bot_username = f"@{bot_display_name}" if account.is_bot else bot_display_name
 
     try:
         # Pre-resolve peers if they aren't already resolved
@@ -229,8 +231,17 @@ async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
             label = source.title or str(source.chat_id)
             fixed_id = _fix_chat_id(source.chat_id)
             try:
-                # Source channel only requires read verification
-                await client.get_chat(fixed_id)
+                # Try to send a test message to the source channel
+                await client.send_message(
+                    chat_id=fixed_id,
+                    text=(
+                        f"⚡ **Auto-Forward Test Connection**\n\n"
+                        f"This channel is successfully connected as a source channel!\n\n"
+                        f"📂 **Route:** {mapping.name}\n"
+                        f"📥 **Source Channel:** **{label}**\n"
+                        f"🤖 **Forwarding Client:** **{bot_username}**"
+                    )
+                )
                 results["sources"].append({
                     "title": label,
                     "chat_id": source.chat_id,
@@ -238,12 +249,23 @@ async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
                     "error": None
                 })
             except Exception as e:
-                results["sources"].append({
-                    "title": label,
-                    "chat_id": source.chat_id,
-                    "success": False,
-                    "error": str(e)
-                })
+                # If sending message fails (e.g. ChatWriteForbidden because the bot has read-only access),
+                # we fall back to get_chat (read verification) which is enough for forwarding.
+                try:
+                    await client.get_chat(fixed_id)
+                    results["sources"].append({
+                        "title": label,
+                        "chat_id": source.chat_id,
+                        "success": True,
+                        "error": f"Read OK, but cannot send message (may be read-only): {e}"
+                    })
+                except Exception as read_err:
+                    results["sources"].append({
+                        "title": label,
+                        "chat_id": source.chat_id,
+                        "success": False,
+                        "error": str(read_err)
+                    })
 
         # Test Destinations
         for dl in mapping.destination_links:
@@ -252,8 +274,6 @@ async def send_mapping_test(mapping, account, target_user_id: int) -> dict:
             fixed_id = _fix_chat_id(dest.chat_id)
             try:
                 sources_str = ", ".join([f"**{sl.source.title}**" for sl in mapping.source_links]) if mapping.source_links else "None"
-                bot_display_name = account.name.lstrip('@')
-                bot_username = f"@{bot_display_name}" if account.is_bot else bot_display_name
                 
                 await client.send_message(
                     chat_id=fixed_id,
