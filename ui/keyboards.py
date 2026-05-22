@@ -16,6 +16,12 @@ def main_menu():
          InlineKeyboardButton("📤 Destination Channels",  callback_data="manage_destinations")],
         [InlineKeyboardButton("🤖 Bots / Userbots",       callback_data="manage_accounts"),
          InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")],
+        [InlineKeyboardButton("🔙 Back to Welcome Menu", callback_data="welcome_menu")]
+    ])
+
+def welcome_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⚙️ Settings Menu", callback_data="main_menu")]
     ])
 
 # ─── SOURCES ──────────────────────────────────────────────────────────────────

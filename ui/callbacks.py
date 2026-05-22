@@ -34,7 +34,7 @@ from ui.keyboards import (
     manage_mappings_menu, edit_mapping_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
-    confirm_delete_menu,
+    confirm_delete_menu, welcome_keyboard,
 )
 
 
@@ -90,6 +90,37 @@ def _format_mapping_text(mapping) -> str:
     )
 
 
+# ─── NAVIGATION GUIDANCE TEXTS ────────────────────────────────────────────────
+
+WELCOME_TEXT = (
+    "🚀 **Auto Forward Master Bot** 🚀\n\n"
+    "Welcome to the **Telegram Auto Forward Bot**! This bot helps you auto-forward messages "
+    "from multiple source channels/groups to multiple destination channels/groups in real time.\n\n"
+    "💡 **Key Features:**\n"
+    "• ⏱️ **Instant or Custom Delay:** Set a forwarding delay (up to 60s).\n"
+    "• 📝 **Custom Captions:** Use placeholders like `{file_name}`, `{file_size}`, and `{caption}`.\n"
+    "• 🚫 **Strip Mentions/Links:** Automatically remove @usernames and Telegram links.\n"
+    "• 🔍 **Keyword Filtering:** Apply Whitelists and Blacklists.\n"
+    "• 📂 **Extension Filters:** Whitelist specific file extensions (e.g. `.mp4`, `.pdf`).\n\n"
+    "⚙️ **How to Configure:**\n"
+    "1. Click the **⚙️ Settings Menu** button below (or send `/settings`).\n"
+    "2. Add your **Source Channels** and **Destination Channels** by forwarding a message.\n"
+    "3. Add your forwarding **Bot Token** or **Userbot Session**.\n"
+    "4. Go to **Map Source & Destination** to create a route, assign the bot, and start forwarding!\n\n"
+    "📌 _Note: This master bot only manages settings and does not need to be in any channel._"
+)
+
+SETTINGS_TEXT = (
+    "🔧 **Bot Configuration Menu**\n\n"
+    "Use the options below to configure and customize your auto-forwarding setups:\n\n"
+    "📥 **Source Channels** — Manage channels you forward messages FROM.\n"
+    "📤 **Destination Channels** — Manage channels you forward messages TO.\n"
+    "🤖 **Bots / Userbots** — Configure forwarding accounts.\n"
+    "🔄 **Map Source & Destination** — Link sources to destinations and activate routes.\n\n"
+    "💡 _Need help? Click the Back button below to read the quickstart guide._"
+)
+
+
 # ─── MAIN CALLBACK DISPATCHER ─────────────────────────────────────────────────
 
 from pyrogram.errors import MessageNotModified
@@ -119,8 +150,15 @@ async def _handle_callback_query(client, callback_query):
         if data == "main_menu":
             sm.clear_state(user_id)
             await callback_query.message.edit_text(
-                "**Main Settings Menu**\nSelect an option below:",
+                SETTINGS_TEXT,
                 reply_markup=main_menu()
+            )
+
+        elif data == "welcome_menu":
+            sm.clear_state(user_id)
+            await callback_query.message.edit_text(
+                WELCOME_TEXT,
+                reply_markup=welcome_keyboard()
             )
 
         # ── SOURCES ────────────────────────────────────────────────────────────

@@ -7,8 +7,8 @@ except RuntimeError:
 
 from pyrogram import Client, filters
 from database.crud import init_db, get_session, get_or_create_user
-from ui.keyboards import main_menu
-from ui.callbacks import handle_callback_query, handle_user_message
+from ui.keyboards import main_menu, welcome_keyboard
+from ui.callbacks import handle_callback_query, handle_user_message, WELCOME_TEXT, SETTINGS_TEXT
 import state_manager as sm
 import config
 
@@ -42,16 +42,27 @@ async def start_command(client, message):
         db_session.close()
 
     await message.reply(
-        "**Auto Forward Bot**\n\n"
-        "Configure your forwarding routes below.\n\n"
-        "**How it works:**\n"
-        "1. Add Source Channels (forward a message from the channel)\n"
-        "2. Add Destination Channels (forward a message from the channel)\n"
-        "3. Add the Forwarding Bot token\n"
-        "4. Create a Route — map sources to destinations\n"
-        "5. Assign the bot to the route\n"
-        "6. Hit START LIVE\n\n"
-        "_This config bot does not need to be in any channel._",
+        WELCOME_TEXT,
+        reply_markup=welcome_keyboard(),
+    )
+
+
+@app.on_message(filters.command("settings") & filters.private)
+async def settings_command(client, message):
+    user_id = message.from_user.id
+
+    if config.ADMIN_USER_ID != 0 and user_id != config.ADMIN_USER_ID:
+        await message.reply("You are not authorized to use this bot.")
+        return
+
+    db_session = get_session()
+    try:
+        get_or_create_user(db_session, user_id, message.from_user.username)
+    finally:
+        db_session.close()
+
+    await message.reply(
+        SETTINGS_TEXT,
         reply_markup=main_menu(),
     )
 
@@ -73,7 +84,7 @@ async def callback_query_handler(client, callback_query):
 
 @app.on_message(
     filters.private
-    & ~filters.command(["start", "cancel"])
+    & ~filters.command(["start", "cancel", "settings"])
 )
 async def message_handler(client, message):
     await handle_user_message(client, message)
