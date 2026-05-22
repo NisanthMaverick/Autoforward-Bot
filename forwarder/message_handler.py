@@ -1,4 +1,5 @@
 import asyncio
+import re
 from database.crud import get_session, get_active_mappings_for_source
 from forwarder.filters import passes_filters
 
@@ -9,6 +10,102 @@ def _fix_chat_id(chat_id: int) -> int:
     starting with -1003, but this corrupted valid 12-digit IDs.
     """
     return chat_id
+
+
+def _clean_caption(caption: str) -> str:
+    if not caption:
+        return ""
+    
+    # 1. Remove Telegram links like https://t.me/channel_name, t.me/channel_name
+    caption = re.sub(r'(https?://)?(www\.)?(t|telegram)\.me/[a-zA-Z0-9_]{5,}', '', caption)
+    
+    # 2. Remove standard usernames like @username
+    caption = re.sub(r'@[a-zA-Z0-9_]+', '', caption)
+    
+    # 3. Clean up extra whitespace/newlines left after removal
+    caption = re.sub(r' +', ' ', caption)
+    caption = re.sub(r'\n\s*\n', '\n', caption)
+    return caption.strip()
+
+
+def _process_message_content(message, filters):
+    """
+    Processes the message caption/text based on filters (custom_caption, remove_mentions).
+    Returns a dict with:
+      - 'new_caption': modified caption string if media and modified, else None
+      - 'new_text': modified text string if text message and modified, else None
+      - 'should_copy': True if we had to modify and thus must bypass native forwarding
+    """
+    if not filters:
+        return {"new_caption": None, "new_text": None, "should_copy": False}
+
+    custom_caption = getattr(filters, "custom_caption", None)
+    remove_mentions = getattr(filters, "remove_mentions", False)
+
+    if not custom_caption and not remove_mentions:
+        return {"new_caption": None, "new_text": None, "should_copy": False}
+
+    # Extract media info if needed
+    file_name = "Unknown"
+    file_size_mb = "0.00 MB"
+    if message.media:
+        # Check media attribute
+        for attr in ["document", "video", "audio", "animation", "voice", "photo", "sticker", "video_note"]:
+            media_obj = getattr(message, attr, None)
+            if media_obj:
+                if isinstance(media_obj, list):  # photo has a list of PhotoSize objects
+                    if len(media_obj) > 0:
+                        largest = media_obj[-1]
+                        file_size_bytes = getattr(largest, "file_size", 0)
+                        file_name = "Photo"
+                else:
+                    file_name = getattr(media_obj, "file_name", "Unknown") or "Unknown"
+                    file_size_bytes = getattr(media_obj, "file_size", 0)
+                
+                if file_size_bytes:
+                    file_size_mb = f"{file_size_bytes / (1024 * 1024):.2f} MB"
+                break
+
+    # If it's a media message
+    if message.media:
+        orig_caption = message.caption or ""
+        if remove_mentions:
+            orig_caption = _clean_caption(orig_caption)
+        
+        if custom_caption:
+            caption_text = custom_caption
+            caption_text = caption_text.replace("{file_name}", file_name)
+            caption_text = caption_text.replace("{file_size}", file_size_mb)
+            caption_text = caption_text.replace("{caption}", orig_caption)
+            new_caption = caption_text
+        else:
+            new_caption = orig_caption
+        
+        # Check if the caption actually changed from original
+        actual_orig = message.caption or ""
+        if new_caption != actual_orig:
+            return {"new_caption": new_caption, "new_text": None, "should_copy": True}
+            
+    # If it's a text message (no media)
+    else:
+        orig_text = message.text or ""
+        if remove_mentions:
+            orig_text = _clean_caption(orig_text)
+            
+        if custom_caption:
+            text_val = custom_caption
+            text_val = text_val.replace("{file_name}", file_name)
+            text_val = text_val.replace("{file_size}", file_size_mb)
+            text_val = text_val.replace("{caption}", orig_text)
+            new_text = text_val
+        else:
+            new_text = orig_text
+            
+        actual_orig = message.text or ""
+        if new_text != actual_orig:
+            return {"new_caption": None, "new_text": new_text, "should_copy": True}
+
+    return {"new_caption": None, "new_text": None, "should_copy": False}
 
 
 async def handle_new_message(client, message, mapping_id: int):
@@ -27,12 +124,35 @@ async def handle_new_message(client, message, mapping_id: int):
             if not passes_filters(message, mapping.filters):
                 continue
 
+            # Process custom caption / mention removal
+            content_info = _process_message_content(message, mapping.filters)
+            new_caption = content_info["new_caption"]
+            new_text = content_info["new_text"]
+            should_copy = content_info["should_copy"]
+
+            # If delay is configured, wait
+            if mapping.delay > 0:
+                print(f"[Forwarder] Mapping {mapping_id} -> Delaying for {mapping.delay}s...")
+                await asyncio.sleep(mapping.delay)
+
             for dest_link in mapping.destination_links:
                 dest = dest_link.destination
                 dest_id = _fix_chat_id(dest.chat_id)
+                
+                # If we had to modify content (caption or text), we cannot use forward_tag
                 use_tag = getattr(mapping.filters, "forward_tag", True)
+                if should_copy:
+                    use_tag = False
+
                 try:
-                    await _forward_message(client, message, dest_id, use_forward_tag=use_tag)
+                    await _forward_message(
+                        client, 
+                        message, 
+                        dest_id, 
+                        use_forward_tag=use_tag,
+                        new_caption=new_caption,
+                        new_text=new_text
+                    )
                     await asyncio.sleep(0.3)
                 except Exception as e:
                     print(f"[Forwarder] Mapping {mapping_id} -> Error to {dest_id}: {e}")
@@ -41,7 +161,14 @@ async def handle_new_message(client, message, mapping_id: int):
         db_session.close()
 
 
-async def _forward_message(client, message, dest_id: int, use_forward_tag: bool = True):
+async def _forward_message(
+    client, 
+    message, 
+    dest_id: int, 
+    use_forward_tag: bool = True,
+    new_caption: str = None,
+    new_text: str = None
+):
     """
     Forward a message to a destination.
     1. Pre-resolve the peer (populates session cache).
@@ -74,10 +201,24 @@ async def _forward_message(client, message, dest_id: int, use_forward_tag: bool 
 
     # Fallback 1: copy using client.copy_message with normalized source chat id
     try:
+        kwargs = {}
+        if new_caption is not None:
+            kwargs["caption"] = new_caption
+
+        # If it's a text message and we have custom/new text, we MUST send it as a message
+        # because copy_message does not allow modifying text of text messages.
+        if not message.media and new_text is not None:
+            await client.send_message(
+                chat_id=dest_id,
+                text=new_text
+            )
+            return
+
         await client.copy_message(
             chat_id=dest_id,
             from_chat_id=src_id,
-            message_id=message.id
+            message_id=message.id,
+            **kwargs
         )
         return
     except Exception as e2:
@@ -91,18 +232,18 @@ async def _forward_message(client, message, dest_id: int, use_forward_tag: bool 
             if media_obj:
                 file_id = getattr(media_obj, "file_id", None)
                 if file_id:
-                    caption_html = message.caption.html if message.caption else None
+                    caption_val = new_caption if new_caption is not None else (message.caption.html if message.caption else None)
                     await client.send_cached_media(
                         chat_id=dest_id,
                         file_id=file_id,
-                        caption=caption_html
+                        caption=caption_val
                     )
                     return
         except Exception as e3:
             print(f"[Forwarder] send_cached_media failed ({dest_id}): {e3}, trying direct send_message...")
 
     # Fallback 3: if it has text or caption, try sending as a plain text message
-    text_content = message.text or message.caption
+    text_content = new_text if new_text is not None else (new_caption if new_caption is not None else (message.text or message.caption))
     if text_content:
         try:
             # If it's a Message object with formatting, we try to preserve html/markdown

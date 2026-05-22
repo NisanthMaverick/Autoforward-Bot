@@ -66,16 +66,27 @@ def _format_mapping_text(mapping) -> str:
     else:
         src_text = "Not configured"
 
-    bot_name = mapping.account.name if mapping.account else "Not configured"
+    if mapping.account:
+        name = mapping.account.name
+        if name.startswith('@'):
+            clean_name = name.lstrip('@')
+            bot_text = f"[{clean_name}](https://t.me/{clean_name})"
+        else:
+            bot_text = f"`{name}`"
+    else:
+        bot_text = "`Not configured`"
+
+    delay_text = "Instant (0s)" if mapping.delay == 0 else f"{mapping.delay}s"
 
     return (
-        f"**LIVE FORWARD SETTINGS**\n\n"
-        f"**Route:** `{mapping.name}`\n"
-        f"**STATUS :** {status}{running}\n"
-        f"**DESTINATION(S) :** `{dst_text}`\n"
-        f"**SOURCE(S) :** `{src_text}`\n"
-        f"**BOT :** `{bot_name}`\n\n"
-        f"__New messages from all source channels will be forwarded to destination(s) in real time.__"
+        f"⚙️ **ROUTE CONFIGURATION**\n\n"
+        f"📌 **Route Name:** `{mapping.name}`\n"
+        f"⚡ **Status:** {status}{running}\n"
+        f"📥 **Sources:** `{src_text}`\n"
+        f"📤 **Destinations:** `{dst_text}`\n"
+        f"🤖 **Forwarding Bot:** {bot_text}\n"
+        f"⏱️ **Delay:** `{delay_text}`\n\n"
+        f"✨ _New messages from sources will be forwarded to destinations after the specified delay._"
     )
 
 
@@ -510,6 +521,32 @@ async def _handle_callback_query(client, callback_query):
                 reply_markup=edit_mapping_menu(mapping)
             )
 
+        # ── DELAY SETTINGS ────────────────────────────────────────────────────────
+        elif data.startswith("map_delay_"):
+            from ui.keyboards import delay_menu
+            mapping_id = int(data.split("_")[2])
+            mapping    = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                "**Configure Forwarding Delay**\n\n"
+                "Select how long the bot should wait before forwarding a new message.",
+                reply_markup=delay_menu(mapping_id, mapping.delay)
+            )
+
+        elif data.startswith("set_delay_"):
+            parts      = data.split("_")
+            delay_val  = int(parts[2])
+            mapping_id = int(parts[3])
+            mapping    = get_mapping(db, mapping_id)
+            if mapping:
+                mapping.delay = delay_val
+                db.commit()
+            
+            mapping = get_mapping(db, mapping_id)
+            await callback_query.message.edit_text(
+                _format_mapping_text(mapping),
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
         # ── FILTERS ────────────────────────────────────────────────────────────
         elif data.startswith("map_filters_"):
             mapping_id = int(data.split("_")[2])
@@ -535,12 +572,31 @@ async def _handle_callback_query(client, callback_query):
                 "text":    "allow_text",
                 "sticker": "allow_stickers",
                 "tag":     "forward_tag",
+                "mentions":"remove_mentions",
             }
             if media_type in field_map:
                 f = toggle_filter_field(db, mapping_id, field_map[media_type])
                 await callback_query.message.edit_reply_markup(
                     reply_markup=filters_menu(mapping_id, f)
                 )
+
+        elif data.startswith("f_custom_caption_"):
+            mapping_id = int(data.split("_")[3])
+            f = get_filter(db, mapping_id)
+            current = f.custom_caption if f.custom_caption else "None (Keep Original)"
+            
+            sm.set_state(db_user.id, sm.STATE_CUSTOM_CAPTION, {"mapping_id": mapping_id})
+            
+            await callback_query.message.reply(
+                f"**Set Custom Caption**\n\n"
+                f"Currently: `{current}`\n\n"
+                f"Send me your custom caption format. You can use these placeholders:\n"
+                f"`{{file_name}}` - The media file name\n"
+                f"`{{file_size}}` - The media size in MB\n"
+                f"`{{caption}}` - The original caption text\n\n"
+                f"__Send /cancel to keep the current caption.__\n\n"
+                f"Send `CLEAR` to disable custom captions and use the original."
+            )
 
         # ── DOC TYPES ──────────────────────────────────────────────────────────
         elif data.startswith("f_doctypes_"):
@@ -925,6 +981,22 @@ async def handle_user_message(client, message):
                 + word_display,
                 reply_markup=word_list_menu(mapping_id, "black", words)
             )
+
+        # ─── CUSTOM CAPTION ────────────────────────────────────────────────────────
+        elif state == sm.STATE_CUSTOM_CAPTION:
+            mapping_id = data.get("mapping_id")
+            new_caption = text.strip()
+            
+            f = get_filter(db, mapping_id)
+            if new_caption.upper() == "CLEAR":
+                f.custom_caption = None
+                await message.reply("Custom caption cleared. Original captions will be used.", reply_markup=filters_menu(mapping_id, f))
+            else:
+                f.custom_caption = new_caption
+                await message.reply(f"Custom caption updated to:\n\n{new_caption}", reply_markup=filters_menu(mapping_id, f))
+            
+            db.commit()
+            sm.clear_state(user_id)
 
     except Exception as e:
         print(f"[Text Handler Error] state={state} error={e}")

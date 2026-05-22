@@ -64,6 +64,7 @@ class Mapping(Base):
     name = Column(String, nullable=False)
     is_active = Column(Boolean, default=False, nullable=False)
     log_channel_id = Column(BigInteger, nullable=True)
+    delay = Column(Integer, default=0, nullable=False)
 
     user = relationship("User", back_populates="mappings")
     account = relationship("Account", back_populates="mappings")
@@ -115,6 +116,8 @@ class Filter(Base):
     allow_text = Column(Boolean, default=True, nullable=False)
     allow_stickers = Column(Boolean, default=True, nullable=False)
     forward_tag = Column(Boolean, default=True, nullable=False)
+    custom_caption = Column(String, nullable=True)
+    remove_mentions = Column(Boolean, default=False, nullable=False)
     
     # Document extension whitelist (empty = allow all)
     # e.g. [".pdf", ".mkv", ".zip"]

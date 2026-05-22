@@ -12,10 +12,10 @@ def _check(val):
 
 def main_menu():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📥 Source Channels",       callback_data="manage_sources")],
-        [InlineKeyboardButton("📤 Destination Channels",  callback_data="manage_destinations")],
-        [InlineKeyboardButton("🤖 Bots / Userbots",       callback_data="manage_accounts")],
-        [InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")],
+        [InlineKeyboardButton("📥 Source Channels",       callback_data="manage_sources"),
+         InlineKeyboardButton("📤 Destination Channels",  callback_data="manage_destinations")],
+        [InlineKeyboardButton("🤖 Bots / Userbots",       callback_data="manage_accounts"),
+         InlineKeyboardButton("🔄 Map Source & Destination", callback_data="manage_mappings")],
     ])
 
 # ─── SOURCES ──────────────────────────────────────────────────────────────────
@@ -105,11 +105,12 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton("🎛️ Filters", callback_data=f"map_filters_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),
-            InlineKeyboardButton("⏹️ STOP",  callback_data=f"stop_live_{mapping.id}"),
+            InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}"),
+            InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("🧪 Test Bot Connection", callback_data=f"test_map_{mapping.id}")
+            InlineKeyboardButton("▶️ START", callback_data=f"start_live_{mapping.id}"),
+            InlineKeyboardButton("⏹️ STOP",  callback_data=f"stop_live_{mapping.id}"),
         ],
         [
             InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}"),
@@ -182,10 +183,18 @@ def filters_menu(mapping_id: int, f):
             InlineKeyboardButton(f"📝 Text {_check(f.allow_text)}",       callback_data=f"f_toggle_text_{mapping_id}"),
             InlineKeyboardButton(f"🎭 Stickers {_check(f.allow_stickers)}", callback_data=f"f_toggle_sticker_{mapping_id}"),
         ],
-        [InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}")],
-        [InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")],
-        [InlineKeyboardButton("✅ Whitelist Words",      callback_data=f"f_white_{mapping_id}")],
-        [InlineKeyboardButton("⛔ Blacklist Words",      callback_data=f"f_black_{mapping_id}")],
+        [
+            InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}"),
+            InlineKeyboardButton(f"🚫 Strip Mentions {_check(getattr(f, 'remove_mentions', False))}", callback_data=f"f_toggle_mentions_{mapping_id}")
+        ],
+        [
+            InlineKeyboardButton("📝 Custom Caption", callback_data=f"f_custom_caption_{mapping_id}"),
+            InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")
+        ],
+        [
+            InlineKeyboardButton("✅ Whitelist Words",      callback_data=f"f_white_{mapping_id}"),
+            InlineKeyboardButton("⛔ Blacklist Words",      callback_data=f"f_black_{mapping_id}")
+        ],
         _back(f"edit_map_{mapping_id}"),
     ])
 
@@ -254,3 +263,22 @@ def word_list_menu(mapping_id: int, list_type: str, words: list):
         )])
     buttons.append(_back(f"map_filters_{mapping_id}"))
     return InlineKeyboardMarkup(buttons)
+
+# ─── DELAY MENU ───────────────────────────────────────────────────────────────
+
+def delay_menu(mapping_id: int, current_delay: int):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton(f"{'✅ ' if current_delay==0 else ''}0s (Instant)", callback_data=f"set_delay_0_{mapping_id}"),
+            InlineKeyboardButton(f"{'✅ ' if current_delay==5 else ''}5s", callback_data=f"set_delay_5_{mapping_id}")
+        ],
+        [
+            InlineKeyboardButton(f"{'✅ ' if current_delay==10 else ''}10s", callback_data=f"set_delay_10_{mapping_id}"),
+            InlineKeyboardButton(f"{'✅ ' if current_delay==15 else ''}15s", callback_data=f"set_delay_15_{mapping_id}")
+        ],
+        [
+            InlineKeyboardButton(f"{'✅ ' if current_delay==30 else ''}30s", callback_data=f"set_delay_30_{mapping_id}"),
+            InlineKeyboardButton(f"{'✅ ' if current_delay==60 else ''}60s", callback_data=f"set_delay_60_{mapping_id}")
+        ],
+        _back(f"edit_map_{mapping_id}")
+    ])
