@@ -1,10 +1,12 @@
 from pyrogram import Client
 from forwarder.message_handler import handle_new_message
 import config
+import datetime
 
 # Active forwarding clients: { mapping_id: pyrogram.Client }
 _active_clients: dict = {}
 _starting_mappings: set = set()
+_active_clients_start_time: dict = {}
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -17,6 +19,29 @@ def _fix_chat_id(chat_id: int) -> int:
 
 def is_mapping_running(mapping_id: int) -> bool:
     return mapping_id in _active_clients
+
+
+def get_mapping_uptime(mapping_id: int) -> str:
+    if mapping_id not in _active_clients_start_time:
+        return ""
+    start_time = _active_clients_start_time[mapping_id]
+    delta = datetime.datetime.now() - start_time
+    
+    seconds = int(delta.total_seconds())
+    days, remainder = divmod(seconds, 86400)
+    hours, remainder = divmod(remainder, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    
+    parts = []
+    if days > 0:
+        parts.append(f"{days}d")
+    if hours > 0:
+        parts.append(f"{hours}h")
+    if minutes > 0:
+        parts.append(f"{minutes}m")
+    parts.append(f"{seconds}s")
+    
+    return " ".join(parts)
 
 
 async def start_mapping_client(mapping, account):
@@ -85,6 +110,7 @@ async def start_mapping_client(mapping, account):
 
         client.account_id = account.id
         _active_clients[mapping.id] = client
+        _active_clients_start_time[mapping.id] = datetime.datetime.now()
         print(f"[ClientsManager] Mapping {mapping.id} started (account: {account.name})")
     finally:
         _starting_mappings.discard(mapping.id)
@@ -95,6 +121,7 @@ def stop_mapping_client(mapping_id: int):
         return
 
     client = _active_clients.pop(mapping_id)
+    _active_clients_start_time.pop(mapping_id, None)
 
     import asyncio
     try:
