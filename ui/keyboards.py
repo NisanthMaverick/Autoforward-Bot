@@ -228,7 +228,8 @@ def filters_menu(mapping_id: int, f):
             InlineKeyboardButton(f"🎭 Stickers {_check(f.allow_stickers)}", callback_data=f"f_toggle_sticker_{mapping_id}"),
         ],
         [
-            InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}")
+            InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}"),
+            InlineKeyboardButton(f"📺 Block Series {_check(getattr(f, 'block_series', False))}", callback_data=f"f_toggle_series_{mapping_id}")
         ],
         [
             InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")

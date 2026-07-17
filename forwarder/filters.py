@@ -25,12 +25,49 @@ def _split_ext(filename: str):
     return filename[:dot], filename[dot:]
 
 
+def is_series_message(message) -> bool:
+    """
+    Detect if a message represents a TV series/episode based on naming patterns.
+    Checks message text, caption, and file names (document, video, animation).
+    """
+    texts = []
+    if getattr(message, "text", None):
+        texts.append(message.text)
+    if getattr(message, "caption", None):
+        texts.append(message.caption)
+
+    for attr in ["document", "video", "animation"]:
+        obj = getattr(message, attr, None)
+        if obj and getattr(obj, "file_name", None):
+            texts.append(obj.file_name)
+
+    full_text = " ".join(texts)
+
+    # Regex matching: S01E01, S1.E1, S01 Ep01, Ep01, Season 1, S01 (using lookarounds instead of \b to handle underscores/dots in filenames)
+    series_regex = re.compile(
+        r"("
+        r"(?<![a-zA-Z0-9])[sS]\d{1,2}\.?[ \t]*[eE]\d{1,4}(?![a-zA-Z0-9])|"
+        r"(?<![a-zA-Z0-9])[sS]\d{1,2}\.?[ \t]*(?:[eE][pP]|[eE]pisode)\.?[ \t]*\d{1,4}(?![a-zA-Z0-9])|"
+        r"(?<![a-zA-Z0-9])(?:[eE][pP]|[eE]pisode)\.?[ \t]*\d{1,4}(?![a-zA-Z0-9])|"
+        r"(?<![a-zA-Z0-9])[sS]eason\.?[ \t]*\d{1,2}(?![a-zA-Z0-9])|"
+        r"(?<![a-zA-Z0-9])[sS]\d{2,4}(?![a-zA-Z0-9])"
+        r")",
+        re.IGNORECASE
+    )
+    return bool(series_regex.search(full_text))
+
+
 def passes_filters(message, filters) -> bool:
     """
     Returns True if a message should be forwarded according to the mapping's filters.
     """
     if not filters:
         return True
+
+    # ── Series block check ───────────────────────────────────────────────────
+    if getattr(filters, "block_series", False):
+        if is_series_message(message):
+            return False
 
     # ── Media type checks ─────────────────────────────────────────────────────
     if getattr(message, "photo", None) and not filters.allow_photos:

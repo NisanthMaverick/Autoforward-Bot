@@ -36,6 +36,17 @@ def init_db():
     except Exception as e:
         print(f"[Database] Auto-migration error: {e}")
 
+    # Auto-migration: check if block_series column exists in filters
+    try:
+        columns = [c['name'] for c in inspector.get_columns('filters')]
+        if 'block_series' not in columns:
+            with engine.connect() as conn:
+                conn.execute(text("ALTER TABLE filters ADD COLUMN block_series BOOLEAN DEFAULT FALSE NOT NULL"))
+                conn.commit()
+            print("[Database] Auto-migration: added column 'block_series' to filters table.")
+    except Exception as e:
+        print(f"[Database] Auto-migration filters 'block_series' error: {e}")
+
 def get_session():
     return SessionLocal()
 

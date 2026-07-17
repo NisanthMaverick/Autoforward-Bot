@@ -12,9 +12,8 @@ KEY DESIGN:
 
 import httpx
 import config
-import asyncio
 import state_manager as sm
-from clients_manager import start_mapping_client, stop_mapping_client, is_mapping_running, get_mapping_uptime
+from clients_manager import start_mapping_client, stop_mapping_client, is_mapping_running
 from database.crud import (
     get_session, get_or_create_user, get_user_by_telegram_id,
     get_user_sources, get_user_destinations, get_user_accounts, get_user_mappings,
@@ -55,14 +54,8 @@ def _is_authorized(user_id: int) -> bool:
 
 
 def _format_mapping_text(mapping) -> str:
-    if mapping.is_active:
-        uptime = get_mapping_uptime(mapping.id)
-        if is_mapping_running(mapping.id) and uptime:
-            status = f"🟢 ACTIVE (Running for ⏱️ `{uptime}`)"
-        else:
-            status = "🟢 ACTIVE (Starting/Connecting... ⏳)"
-    else:
-        status = "🔴 INACTIVE"
+    status  = "🟢 ACTIVE" if mapping.is_active else "🔴 INACTIVE"
+    running = " (Forwarding ON)" if is_mapping_running(mapping.id) else ""
 
     destinations = mapping.destination_links
     if destinations:
@@ -772,23 +765,6 @@ async def _handle_callback_query(client, callback_query):
             mapping_id = int(parts[3])
             update_mapping_account(db, mapping_id, account_id)
             mapping = get_mapping(db, mapping_id)
-            
-            # If the mapping is currently active, stop old client and start new in background
-            if mapping.is_active:
-                stop_mapping_client(mapping_id)
-                account = get_account(db, account_id)
-                async def restart_in_background(m_id, acc):
-                    background_db = get_session()
-                    try:
-                        from database.crud import get_mapping
-                        bg_mapping = get_mapping(background_db, m_id)
-                        await start_mapping_client(bg_mapping, acc)
-                    except Exception as bge:
-                        print(f"[Background Restart Error] {bge}")
-                    finally:
-                        background_db.close()
-                asyncio.create_task(restart_in_background(mapping_id, account))
-                
             await callback_query.message.edit_text(
                 _format_mapping_text(mapping),
                 reply_markup=edit_mapping_menu(mapping)
@@ -846,6 +822,7 @@ async def _handle_callback_query(client, callback_query):
                 "sticker": "allow_stickers",
                 "tag":     "forward_tag",
                 "mentions":"remove_mentions",
+                "series":  "block_series",
             }
             if media_type in field_map:
                 f = toggle_filter_field(db, mapping_id, field_map[media_type])
@@ -1121,21 +1098,7 @@ async def _handle_callback_query(client, callback_query):
                 return
 
             account = get_account(db, mapping.account_id)
-            
-            # Start the forwarding client as a background task to prevent UI lag/timeout
-            async def start_in_background(m_id, acc):
-                background_db = get_session()
-                try:
-                    from database.crud import get_mapping
-                    bg_mapping = get_mapping(background_db, m_id)
-                    await start_mapping_client(bg_mapping, acc)
-                except Exception as bge:
-                    print(f"[Background Startup Error] {bge}")
-                finally:
-                    background_db.close()
-            
-            asyncio.create_task(start_in_background(mapping.id, account))
-            
+            await start_mapping_client(mapping, account)
             update_mapping_status(db, mapping_id, True)
             mapping = get_mapping(db, mapping_id)
 
@@ -1143,7 +1106,7 @@ async def _handle_callback_query(client, callback_query):
                 _format_mapping_text(mapping),
                 reply_markup=edit_mapping_menu(mapping)
             )
-            await callback_query.answer("Live forwarding starting in background...", show_alert=False)
+            await callback_query.answer("Live forwarding started!", show_alert=False)
 
         elif data.startswith("stop_live_"):
             mapping_id = int(data.split("_")[2])

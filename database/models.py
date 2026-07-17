@@ -120,6 +120,7 @@ class Filter(Base):
     custom_caption = Column(String, nullable=True)
     remove_mentions = Column(Boolean, default=False, nullable=False)
     remove_words = Column(JSON, default=list, nullable=False)
+    block_series = Column(Boolean, default=False, nullable=False)
     
     # Document extension whitelist (empty = allow all)
     # e.g. [".pdf", ".mkv", ".zip"]
