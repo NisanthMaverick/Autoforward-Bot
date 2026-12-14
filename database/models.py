@@ -83,6 +83,7 @@ class Mapping(Base):
     end_emoji = Column(String, nullable=True)
     header_template = Column(String, nullable=True)
     bold_header = Column(Boolean, default=True, nullable=False)
+    header_styles = Column(JSON, default=lambda: ["bold"], nullable=True)
     allowed_qualities = Column(JSON, default=list, nullable=False)
 
     user = relationship("User", back_populates="mappings")

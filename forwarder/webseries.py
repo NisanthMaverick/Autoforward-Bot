@@ -1,9 +1,12 @@
 import asyncio
+import html
 import re
 from datetime import datetime
+from pyrogram.enums import ParseMode
 from database.crud import (
     get_session,
     get_mapping,
+    get_mapping_header_styles,
     update_webseries_config,
     record_forward_success,
     record_destination_forwarded,
@@ -222,9 +225,28 @@ def build_webseries_header(mapping, items: list[dict]) -> str:
         )
 
     header = re.sub(r" +", " ", header).strip()
-    if getattr(mapping, "bold_header", True):
-        return f"**{header}**"
-    return header
+    formatted = html.escape(header)
+    styles = set(get_mapping_header_styles(mapping))
+
+    # Apply inline formatting tags first, then outer block/spoiler tags
+    if "code" in styles:
+        formatted = f"<code>{formatted}</code>"
+    if "bold" in styles:
+        formatted = f"<b>{formatted}</b>"
+    if "italic" in styles:
+        formatted = f"<i>{formatted}</i>"
+    if "underline" in styles:
+        formatted = f"<u>{formatted}</u>"
+    if "strike" in styles:
+        formatted = f"<s>{formatted}</s>"
+    if "spoiler" in styles:
+        formatted = f"<spoiler>{formatted}</spoiler>"
+    if "blockquote_expandable" in styles:
+        formatted = f"<blockquote expandable>{formatted}</blockquote>"
+    elif "blockquote" in styles:
+        formatted = f"<blockquote>{formatted}</blockquote>"
+
+    return formatted
 
 
 async def flush_webseries_buffer(mapping_id: int):
@@ -284,7 +306,11 @@ async def flush_webseries_buffer(mapping_id: int):
                     for dest_link in mapping.destination_links:
                         dest_id = _fix_chat_id(dest_link.destination.chat_id)
                         try:
-                            await client.send_message(chat_id=dest_id, text=header_text)
+                            await client.send_message(
+                                chat_id=dest_id,
+                                text=header_text,
+                                parse_mode=ParseMode.HTML,
+                            )
                             await asyncio.sleep(0.5)
                         except Exception as e:
                             print(f"[Webseries] Mapping {mapping_id} -> Header error to {dest_id}: {e}")

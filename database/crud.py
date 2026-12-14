@@ -120,6 +120,9 @@ def init_db():
             if 'bold_header' not in m_columns:
                 conn.execute(text("ALTER TABLE mappings ADD COLUMN bold_header BOOLEAN DEFAULT TRUE NOT NULL"))
                 conn.commit()
+            if 'header_styles' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN header_styles JSON"))
+                conn.commit()
             if 'allowed_qualities' not in m_columns:
                 conn.execute(text("ALTER TABLE mappings ADD COLUMN allowed_qualities JSON DEFAULT '[]' NOT NULL"))
                 conn.commit()
@@ -313,6 +316,43 @@ def update_webseries_config(session, mapping_id: int, **kwargs):
         session.commit()
         session.refresh(mapping)
     return mapping
+
+def get_mapping_header_styles(mapping) -> list[str]:
+    """Return selected header formatting styles for a mapping, falling back to legacy bold_header."""
+    styles = getattr(mapping, "header_styles", None)
+    if styles is not None:
+        return list(styles)
+    return ["bold"] if getattr(mapping, "bold_header", True) else []
+
+
+def toggle_webseries_header_style(session, mapping_id: int, style: str):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        current = get_mapping_header_styles(mapping)
+        if style in current:
+            current.remove(style)
+        else:
+            if style == "blockquote" and "blockquote_expandable" in current:
+                current.remove("blockquote_expandable")
+            elif style == "blockquote_expandable" and "blockquote" in current:
+                current.remove("blockquote")
+            current.append(style)
+        mapping.header_styles = current
+        mapping.bold_header = "bold" in current
+        session.commit()
+        session.refresh(mapping)
+    return mapping
+
+
+def clear_webseries_header_styles(session, mapping_id: int):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        mapping.header_styles = []
+        mapping.bold_header = False
+        session.commit()
+        session.refresh(mapping)
+    return mapping
+
 
 def toggle_webseries_quality(session, mapping_id: int, quality: str):
     mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()

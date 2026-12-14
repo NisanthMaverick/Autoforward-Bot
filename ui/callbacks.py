@@ -31,6 +31,7 @@ from database.crud import (
     get_all_mappings, update_mapping_last_link,
     get_all_sources, get_all_destinations, update_source_last_link,
     update_webseries_config, get_setting, set_setting, toggle_webseries_quality,
+    get_mapping_header_styles, toggle_webseries_header_style, clear_webseries_header_styles,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
@@ -38,6 +39,7 @@ from ui.keyboards import (
     manage_accounts_menu, account_item_menu,
     manage_mappings_menu, edit_mapping_menu,
     route_config_type_menu, webseries_mappings_menu, ws_qualities_menu,
+    SUPPORTED_HEADER_STYLES, ws_header_styles_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
@@ -130,7 +132,9 @@ def _format_mapping_text(mapping) -> str:
         ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
         emoji_str = "Set ✅" if mapping.end_emoji else "None"
         batch_sz = getattr(mapping, "batch_size", 4) or 4
-        bold_str = "ON" if getattr(mapping, "bold_header", True) else "OFF"
+        h_styles = get_mapping_header_styles(mapping)
+        style_names = {k: lbl.split(" ", 1)[1] for k, lbl in SUPPORTED_HEADER_STYLES}
+        styles_str = ", ".join(style_names.get(s, s) for s in h_styles) if h_styles else "Plain (None)"
         tag_str = "ON" if (mapping.filters and getattr(mapping.filters, "forward_tag", True)) else "OFF"
         hdr_fmt = "Custom" if getattr(mapping, "header_template", None) else "Default"
         q_list = getattr(mapping, "allowed_qualities", None) or []
@@ -140,7 +144,7 @@ def _format_mapping_text(mapping) -> str:
             f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
             f"   • **Last Episode:** `{ep_str}` | **Weekly Eps:** `{batch_sz}`\n"
             f"   • **Qualities:** `{q_str}` | **Header:** `{hdr_fmt}`\n"
-            f"   • **Bold Header:** `{bold_str}` | **Forward Tag:** `{tag_str}`\n"
+            f"   • **Header Style:** `{styles_str}` | **Forward Tag:** `{tag_str}`\n"
             f"   • **End Sticker:** `{emoji_str}`\n"
         )
 
@@ -1037,13 +1041,45 @@ async def _handle_callback_query(client, callback_query):
                 "Send /cancel to go back."
             )
 
-        elif data.startswith("ws_toggle_bold_"):
+        elif data.startswith("ws_header_styles_"):
             mapping_id = int(data.split("_")[3])
             mapping = get_mapping(db, mapping_id)
             if mapping:
-                new_val = not getattr(mapping, "bold_header", True)
-                mapping = update_webseries_config(db, mapping_id, bold_header=new_val)
-                await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Bold Header: `{'ON' if new_val else 'OFF'}`")
+                styles = get_mapping_header_styles(mapping)
+                style_names = {k: lbl.split(" ", 1)[1] for k, lbl in SUPPORTED_HEADER_STYLES}
+                cur_str = ", ".join(style_names.get(s, s) for s in styles) if styles else "Plain (None)"
+                await callback_query.message.edit_text(
+                    "🎨 **Header Formatting Styles**\n\n"
+                    f"**Selected:** `{cur_str}`\n\n"
+                    "Select one or multiple Telegram formatting styles to apply to the Webseries header:\n"
+                    "• **Quote** & **Expandable Quote** are mutually exclusive.\n"
+                    "• If none are selected, the header is sent as plain text.",
+                    reply_markup=ws_header_styles_menu(mapping_id, styles)
+                )
+
+        elif data.startswith("ws_hs_toggle_"):
+            rest = data[len("ws_hs_toggle_"):]
+            style_val, mapping_id_str = rest.rsplit("_", 1)
+            mapping_id = int(mapping_id_str)
+            mapping = toggle_webseries_header_style(db, mapping_id, style_val)
+            if mapping:
+                styles = get_mapping_header_styles(mapping)
+                await callback_query.message.edit_reply_markup(
+                    reply_markup=ws_header_styles_menu(mapping_id, styles)
+                )
+
+        elif data.startswith("ws_hs_clear_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = clear_webseries_header_styles(db, mapping_id)
+            if mapping:
+                await callback_query.message.edit_reply_markup(
+                    reply_markup=ws_header_styles_menu(mapping_id, [])
+                )
+
+        elif data.startswith("ws_toggle_bold_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = toggle_webseries_header_style(db, mapping_id, "bold")
+            if mapping:
                 await callback_query.message.edit_text(
                     _format_mapping_text(mapping),
                     reply_markup=edit_mapping_menu(mapping)
@@ -1319,7 +1355,6 @@ async def _handle_callback_query(client, callback_query):
                 "sticker": "allow_stickers",
                 "tag":     "forward_tag",
                 "mentions":"remove_mentions",
-                "series":  "block_series",
             }
             if media_type in field_map:
                 f = toggle_filter_field(db, mapping_id, field_map[media_type])

@@ -64,11 +64,6 @@ def passes_filters(message, filters) -> bool:
     if not filters:
         return True
 
-    # ── Series block check ───────────────────────────────────────────────────
-    if getattr(filters, "block_series", False):
-        if is_series_message(message):
-            return False
-
     # ── Media type checks ─────────────────────────────────────────────────────
     if getattr(message, "photo", None) and not filters.allow_photos:
         return False

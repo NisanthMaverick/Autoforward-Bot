@@ -67,52 +67,6 @@ def parse_message_link(link: str) -> tuple[int | str | None, int | None]:
     """
     if not link:
         return None, None
-
-
-def get_message_signature(message) -> str | None:
-    """
-    Build a consistent signature for a Telegram message (file_unique_id, file_name|size, or text)
-    so we can compare if a Source message and a Target message are the same file/content.
-    """
-    if not message:
-        return None
-    for attr in ("document", "video", "audio", "animation", "voice", "sticker", "video_note"):
-        media_obj = getattr(message, attr, None)
-        if media_obj:
-            uid = getattr(media_obj, "file_unique_id", None)
-            if uid:
-                return f"uid:{uid}"
-            fname = getattr(media_obj, "file_name", None) or attr
-            fsize = getattr(media_obj, "file_size", 0) or 0
-            return f"media:{fname}|{fsize}"
-    photo = getattr(message, "photo", None)
-    if photo:
-        largest = photo[-1] if isinstance(photo, list) else photo
-        uid = getattr(largest, "file_unique_id", None)
-        if uid:
-            return f"uid:{uid}"
-    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
-    if content:
-        return f"text:{content[:120]}"
-    return None
-
-
-def get_message_label(message) -> str:
-    """Return a short human-readable label (file name or text preview) for a message."""
-    if not message:
-        return "Unknown/Deleted"
-    for attr in ("document", "video", "audio", "animation"):
-        media_obj = getattr(message, attr, None)
-        if media_obj and getattr(media_obj, "file_name", None):
-            return media_obj.file_name
-    if getattr(message, "photo", None):
-        return "Photo"
-    if getattr(message, "voice", None):
-        return "Voice Message"
-    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
-    if content:
-        return (content[:40] + "...") if len(content) > 40 else content
-    return f"Message #{getattr(message, 'id', '?')}"
     clean = link.strip().split("?")[0].rstrip("/")
 
     m_priv = re.match(
@@ -752,206 +706,64 @@ def format_live_sync_text(job: dict) -> str:
 async def startup_check_and_schedule(source_id: int, app_client):
     """
     On bot restart:
-      - If last link is empty -> warn admin with button to set it.
-      - If up to date -> notify admin that files are up to date.
-      - If missing files exist -> notify admin with 'Forward Missing Files Now' button,
-        and auto-trigger catch-up after 2 minutes if admin doesn't click.
+      - Do NOT probe the Source channel's last message (Telegram does not allow bots to
+        read channel history).
+      - Instead, notify Admin that Source last message cannot be checked automatically,
+        remind Admin to verify Source & Target last message sync (or update the Last
+        Source Message Link) before forwarding, and provide quick configuration buttons.
     """
     if not app_client or config.ADMIN_USER_ID == 0:
         return
 
     from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-    status_info = await check_source_sync_status(source_id)
-    st = status_info.get("status")
-    src_title = status_info.get("source_title", f"Source #{source_id}")
+    db_session = get_session()
+    try:
+        source = get_source(db_session, source_id)
+        if not source:
+            return
+        src_title = source.title or str(source.chat_id)
+        last_link = source.last_processed_link
+    finally:
+        db_session.close()
 
-    if st == "empty_link":
+    if not last_link:
         try:
             await app_client.send_message(
                 chat_id=config.ADMIN_USER_ID,
                 text=(
                     f"⚠️ **Warning: Last Message Link is Empty**\n\n"
                     f"📡 **Source Channel:** `{src_title}`\n\n"
-                    f"No Last Processed Message Link is set. Please set it now so missing files "
-                    f"during bot downtime can be identified and forwarded automatically."
+                    f"Telegram does not allow bots to check the Source channel's last message automatically. "
+                    f"Please set the **Last Source Message Link** and verify Source & Target sync before forwarding."
                 ),
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("🔗 Set Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
                     [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
                 ]),
+                disable_web_page_preview=True,
             )
         except Exception as e:
             print(f"[StartupCheck] Failed empty_link notify for {source_id}: {e}")
         return
 
-    if st == "invalid_link":
-        try:
-            await app_client.send_message(
-                chat_id=config.ADMIN_USER_ID,
-                text=(
-                    f"⚠️ **Invalid Last Source Link**\n\n"
-                    f"📡 **Source Channel:** `{src_title}`\n"
-                    f"🔗 `{status_info.get('link', '')}`\n\n"
-                    f"Please update it in **Forward Dashboard**."
-                ),
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
-                ]),
-            )
-        except Exception as e:
-            print(f"[StartupCheck] Failed invalid_link notify for {source_id}: {e}")
-        return
-
-    if st == "up_to_date":
-        try:
-            await app_client.send_message(
-                chat_id=config.ADMIN_USER_ID,
-                text=(
-                    f"✅ **Last Files Are Up to Date!**\n\n"
-                    f"📡 **Source Channel:** `{src_title}`\n"
-                    f"📌 **Last Message ID:** `#{status_info.get('last_msg_id')}` "
-                    f"(matches latest message in channel — no missing files)."
-                ),
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                ]),
-            )
-        except Exception as e:
-            print(f"[StartupCheck] Failed up_to_date notify for {source_id}: {e}")
-        return
-
-    if st == "error":
-        try:
-            await app_client.send_message(
-                chat_id=config.ADMIN_USER_ID,
-                text=(
-                    f"⚠️ **Startup Sync Check Error**\n\n"
-                    f"📡 **Source Channel:** `{src_title}`\n"
-                    f"❗ **Reason:** `{status_info.get('error', 'Unknown error')}`"
-                ),
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                ]),
-            )
-        except Exception as e:
-            print(f"[StartupCheck] Failed error notify for {source_id}: {e}")
-        return
-
-    if st == "missing":
-        match_res = await verify_source_target_match(source_id)
-        if not match_res.get("matched", True):
-            try:
-                await app_client.send_message(
-                    chat_id=config.ADMIN_USER_ID,
-                    text=(
-                        f"⚠️ **Source & Target Last Message Mismatch!**\n\n"
-                        f"📡 **Source:** `{src_title}`\n"
-                        f"   • Last Link File: `{match_res.get('src_label')}`\n"
-                        f"📤 **Target:** `{match_res.get('dest_title')}`\n"
-                        f"   • Target Last File: `{match_res.get('dst_label')}`\n\n"
-                        f"Please update the **Last Source Message Link** to sync properly before forwarding."
-                    ),
-                    reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
-                        [InlineKeyboardButton("▶️ Force Sync Anyway", callback_data=f"fwd_force_catchup_src_{source_id}")],
-                        [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                    ]),
-                )
-            except Exception as e:
-                print(f"[StartupCheck] Failed mismatch notify for {source_id}: {e}")
-            return
-
-        missing_count = status_info.get("missing_count", 0)
-        last_id = status_info.get("last_msg_id")
-        top_id = status_info.get("top_id")
-
-        from forwarder.logger import send_log_message
-        await send_log_message(
-            app_client,
-            f"🔎 **Old / Missing Files Detected**\n"
-            f"• **Source:** `{src_title}`\n"
-            f"• **Missing:** `{missing_count}` message(s) (`#{last_id}` ➡️ `#{top_id}`)",
+    try:
+        await app_client.send_message(
+            chat_id=config.ADMIN_USER_ID,
+            text=(
+                f"ℹ️ **Startup Sync Notice**\n\n"
+                f"📡 **Source Channel:** `{src_title}`\n"
+                f"🔗 **Last Saved Link:** {last_link}\n\n"
+                f"⚠️ Telegram does not allow bots to check the Source channel's last message automatically.\n"
+                f"Before forwarding, please verify that the **Source** and **Target** channel's last message are in sync — "
+                f"otherwise update the **Last Source Message Link** first."
+            ),
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+                [InlineKeyboardButton("▶️ Forward Old / Missed Files", callback_data=f"fwd_catchup_src_{source_id}")],
+                [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+            ]),
+            disable_web_page_preview=True,
         )
-
-        try:
-            alert_msg = await app_client.send_message(
-                chat_id=config.ADMIN_USER_ID,
-                text=(
-                    f"⚠️ **Missing Files Detected After Restart!**\n\n"
-                    f"📡 **Source Channel:** `{src_title}`\n"
-                    f"📌 **Last Processed:** `#{last_id}`\n"
-                    f"🆕 **Latest in Channel:** `#{top_id}`\n"
-                    f"📦 **Missing Messages:** `{missing_count}`\n\n"
-                    f"Click **▶️ Forward Missing Files Now** below, or the bot will "
-                    f"**automatically start forwarding in 2 minutes**."
-                ),
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("▶️ Forward Missing Files Now", callback_data=f"fwd_catchup_src_{source_id}")],
-                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                ]),
-            )
-        except Exception as e:
-            print(f"[StartupCheck] Failed missing notify for {source_id}: {e}")
-            return
-
-        async def _auto_trigger():
-            try:
-                await asyncio.sleep(120)
-                if _catchup_jobs.get(source_id, {}).get("status") == "running":
-                    return
-
-                async def _on_prog(job_snap):
-                    try:
-                        await alert_msg.edit_text(
-                            format_live_sync_text(job_snap),
-                            reply_markup=InlineKeyboardMarkup([
-                                [InlineKeyboardButton("⏸️ Pause Sync", callback_data=f"fwd_pause_src_{source_id}")],
-                            ]),
-                            disable_web_page_preview=True,
-                        )
-                    except Exception:
-                        pass
-
-                res = await catchup_source_messages(
-                    source_id, app_client=app_client, is_startup=True, on_progress=_on_prog
-                )
-                if res.get("status") == "ok":
-                    t_lines = [
-                        f"   • **{k}:** `{v}` file(s)"
-                        for k, v in (res.get("target_counts") or {}).items()
-                    ]
-                    t_block = "\n".join(t_lines) if t_lines else "   _None_"
-                    await alert_msg.edit_text(
-                        f"✅ **Old Files Synced (Auto-Triggered)!**\n\n"
-                        f"📡 **Source:** `{src_title}`\n"
-                        f"📨 **Messages Processed:** `{res.get('processed', 0)}`\n"
-                        f"📦 **Files Forwarded:** `{res.get('forwarded', 0)}`\n"
-                        f"📤 **Targets:**\n{t_block}\n\n"
-                        f"🔗 **Updated Last Link:**\n{res.get('last_link', 'N/A')}",
-                        reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                        ]),
-                        disable_web_page_preview=True,
-                    )
-                elif res.get("status") == "paused":
-                    await alert_msg.edit_text(
-                        f"⏸️ **Auto-Sync Paused**\n\n"
-                        f"📡 **Source:** `{src_title}`\n"
-                        f"📨 **Processed:** `{res.get('processed', 0)}` | **Remaining:** `{res.get('remaining', 0)}`\n"
-                        f"🔗 **Last Link Saved:**\n{res.get('last_link', 'N/A')}",
-                        reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("▶️ Resume Sync", callback_data=f"fwd_catchup_src_{source_id}")],
-                            [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
-                        ]),
-                        disable_web_page_preview=True,
-                    )
-            except asyncio.CancelledError:
-                pass
-            except Exception as ex:
-                print(f"[StartupCheck] Auto-trigger error for {source_id}: {ex}")
-            finally:
-                _pending_auto_timers.pop(source_id, None)
-
-        cancel_auto_timer(source_id)
-        _pending_auto_timers[source_id] = asyncio.create_task(_auto_trigger())
+    except Exception as e:
+        print(f"[StartupCheck] Failed startup notice for {source_id}: {e}")

@@ -235,7 +235,15 @@ def edit_mapping_menu(mapping):
         ep_label = f"S{last_s:02d}E{last_e:02d}" if last_e > 0 else "None (0)"
         sticker_label = "Set ✅" if mapping.end_emoji else "None"
         batch_sz = getattr(mapping, "batch_size", 4) or 4
-        bold_on = getattr(mapping, "bold_header", True)
+        from database.crud import get_mapping_header_styles
+        h_styles = get_mapping_header_styles(mapping)
+        style_names = {k: lbl.split(" ", 1)[1] for k, lbl in SUPPORTED_HEADER_STYLES}
+        if not h_styles:
+            style_label = "Plain"
+        elif len(h_styles) <= 2:
+            style_label = " + ".join(style_names.get(s, s) for s in h_styles)
+        else:
+            style_label = f"{len(h_styles)} styles"
         fwd_tag_on = getattr(mapping.filters, "forward_tag", True) if mapping.filters else True
         q_list = getattr(mapping, "allowed_qualities", None) or []
         q_label = ", ".join(q_list) if q_list else "All"
@@ -253,7 +261,7 @@ def edit_mapping_menu(mapping):
                 InlineKeyboardButton(f"📝 Header Format", callback_data=f"ws_set_header_{mapping.id}"),
             ],
             [
-                InlineKeyboardButton(f"🅱️ Bold Header {_check(bold_on)}", callback_data=f"ws_toggle_bold_{mapping.id}"),
+                InlineKeyboardButton(f"🎨 Header Style: {style_label}", callback_data=f"ws_header_styles_{mapping.id}"),
                 InlineKeyboardButton(f"🏷️ Forward Tag {_check(fwd_tag_on)}", callback_data=f"ws_toggle_tag_{mapping.id}"),
             ],
             [
@@ -281,6 +289,35 @@ def edit_mapping_menu(mapping):
 # ─── SOURCE MULTI-SELECT ──────────────────────────────────────────────────────
 
 SUPPORTED_WEBSERIES_QUALITIES = ["360p", "480p", "720p", "1080p", "4K"]
+
+SUPPORTED_HEADER_STYLES = [
+    ("bold", "🅱️ Bold"),
+    ("italic", "ℹ️ Italic"),
+    ("underline", "🇺 Underline"),
+    ("strike", "〰️ Strikethrough"),
+    ("code", "💻 Monospace"),
+    ("spoiler", "🫣 Spoiler"),
+    ("blockquote", "💬 Quote"),
+    ("blockquote_expandable", "📜 Expandable Quote"),
+]
+
+
+def ws_header_styles_menu(mapping_id: int, selected_styles: list):
+    selected = list(selected_styles or [])
+    buttons = []
+    row = []
+    for key, label in SUPPORTED_HEADER_STYLES:
+        checked = "✅" if key in selected else "⬜"
+        row.append(InlineKeyboardButton(f"{checked} {label}", callback_data=f"ws_hs_toggle_{key}_{mapping_id}"))
+        if len(row) == 2:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    if selected:
+        buttons.append([InlineKeyboardButton("🗑️ Clear All (Plain Text)", callback_data=f"ws_hs_clear_{mapping_id}")])
+    buttons.append(_back(f"edit_map_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
 
 
 def ws_qualities_menu(mapping_id: int, allowed_qualities: list):
@@ -367,7 +404,6 @@ def filters_menu(mapping_id: int, f):
         ],
         [
             InlineKeyboardButton(f"🏷️ Forward Tag {_check(getattr(f, 'forward_tag', True))}", callback_data=f"f_toggle_tag_{mapping_id}"),
-            InlineKeyboardButton(f"📺 Block Series {_check(getattr(f, 'block_series', False))}", callback_data=f"f_toggle_series_{mapping_id}")
         ],
         [
             InlineKeyboardButton("📂 File Type Filter",    callback_data=f"f_doctypes_{mapping_id}")
