@@ -30,13 +30,14 @@ from database.crud import (
     is_user_authorized, get_all_users,
     get_all_mappings, update_mapping_last_link,
     get_all_sources, get_all_destinations, update_source_last_link,
+    update_webseries_config,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
     manage_destinations_menu, dest_item_menu,
     manage_accounts_menu, account_item_menu,
     manage_mappings_menu, edit_mapping_menu,
-    route_config_type_menu, webseries_config_menu,
+    route_config_type_menu, webseries_mappings_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
@@ -117,6 +118,20 @@ def _format_mapping_text(mapping) -> str:
     if rem_words_count > 0:
         cap_settings_summary += f" | Remove Words: `{rem_words_count}`"
 
+    ws_block = ""
+    if getattr(mapping, "route_type", "normal") == "webseries":
+        s_name = mapping.series_name or "Not Set"
+        s_year = mapping.series_year or "Auto"
+        ls = getattr(mapping, "last_season", 0) or 0
+        le = getattr(mapping, "last_episode", 0) or 0
+        ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
+        emoji_str = mapping.end_emoji or "None"
+        ws_block = (
+            f"\n📺 **Webseries Settings:**\n"
+            f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
+            f"   • **Last Episode:** `{ep_str}` | **End Emoji:** {emoji_str}\n"
+        )
+
     return (
         f"⚙️ **ROUTE CONFIGURATION**\n\n"
         f"📌 **Route Name:** `{mapping.name}`\n"
@@ -125,7 +140,8 @@ def _format_mapping_text(mapping) -> str:
         f"📤 **Destinations:** `{dst_text}`\n"
         f"🤖 **Forwarding Bot:** {bot_text}\n"
         f"⏱️ **Delay:** `{delay_text}`\n"
-        f"✍️ **Caption Settings:** {cap_settings_summary}\n\n"
+        f"✍️ **Caption Settings:** {cap_settings_summary}\n"
+        f"{ws_block}\n"
         f"✨ _New messages from sources will be forwarded to destinations after the specified delay._"
     )
 
@@ -854,7 +870,7 @@ async def _handle_callback_query(client, callback_query):
 
         elif data == "normal_config_menu":
             sm.clear_state(user_id)
-            mappings = get_user_mappings(db, db_user.id)
+            mappings = get_user_mappings(db, db_user.id, route_type="normal")
             await callback_query.message.edit_text(
                 f"🎬 **Normal Config — Route Configurations** ({len(mappings)} created)\n\n"
                 "Each route links sources to destinations with its own forwarding bot and filters.",
@@ -863,22 +879,78 @@ async def _handle_callback_query(client, callback_query):
 
         elif data == "webseries_config_menu":
             sm.clear_state(user_id)
+            mappings = get_user_mappings(db, db_user.id, route_type="webseries")
             await callback_query.message.edit_text(
-                "📺 **Webseries Config**\n\n"
-                "Webseries forwarding configuration will be set up here.\n\n"
-                "🚧 _Ready for configuration — tell me your Webseries rules anytime!_",
-                reply_markup=webseries_config_menu()
+                f"📺 **Webseries Config — Series Routes** ({len(mappings)} created)\n\n"
+                "Each Webseries route filters by Series Name, groups episodes by quality in ascending order, "
+                "generates the episode header, tracks Last Episode, and sends your completion emoji.",
+                reply_markup=webseries_mappings_menu(mappings)
             )
 
-        elif data == "create_mapping":
+        elif data in ("create_mapping", "create_ws_mapping"):
+            r_type = "webseries" if data == "create_ws_mapping" else "normal"
             sm.set_state(user_id, sm.STATE_CREATE_MAPPING, {
                 "db_user_id": db_user.id,
+                "route_type": r_type,
                 "prompt_msg_id": callback_query.message.id
             })
+            label = "Webseries Route" if r_type == "webseries" else "Route Config"
+            ex = "Heart Beat" if r_type == "webseries" else "HD Movies Route"
             await callback_query.message.edit_text(
-                "**Create New Route Config**\n\n"
-                "Send me a **name** for this route.\n"
-                "Example: `HD Movies Route`\n\n"
+                f"**Create New {label}**\n\n"
+                f"Send me a **name** for this route.\n"
+                f"Example: `{ex}`\n\n"
+                f"Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_set_name_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_SERIES_NAME, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "🎬 **Set Series Name**\n\n"
+                "Send the exact **Series Name** to match incoming files (e.g. `Heart Beat`).\n"
+                "Only files containing this series name will be forwarded on this route.\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_set_year_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_SERIES_YEAR, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "📅 **Set Series Year**\n\n"
+                "Send the **Year** (e.g. `2026`), or send `auto` to extract it automatically from filenames.\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_set_ep_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_LAST_EPISODE, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "🔢 **Set Last Episode**\n\n"
+                "Send the last forwarded episode so the bot only forwards newer episodes:\n"
+                "• Format: `S03E76` (or `76` for Season 1, or `0` to reset)\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_set_emoji_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_END_EMOJI, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "✨ **Set Completion Emoji**\n\n"
+                "Send the **emoji** (or short text) to post after all episodes finish uploading (e.g. `🔥` or `✅`).\n"
+                "Send `none` to disable.\n\n"
                 "Send /cancel to go back."
             )
 
@@ -1415,12 +1487,15 @@ async def _handle_callback_query(client, callback_query):
 
         elif data.startswith("confirm_del_map_"):
             mapping_id = int(data.split("_")[3])
+            m_obj = get_mapping(db, mapping_id)
+            r_type = getattr(m_obj, "route_type", "normal") if m_obj else "normal"
             stop_mapping_client(mapping_id)
             delete_mapping(db, mapping_id)
-            mappings = get_user_mappings(db, db_user.id)
+            mappings = get_user_mappings(db, db_user.id, route_type=r_type)
+            markup = webseries_mappings_menu(mappings) if r_type == "webseries" else manage_mappings_menu(mappings)
             await callback_query.message.edit_text(
                 f"Route deleted.\n\n**Route Configurations** — {len(mappings)} remaining",
-                reply_markup=manage_mappings_menu(mappings)
+                reply_markup=markup
             )
 
         else:
@@ -1547,13 +1622,26 @@ async def handle_user_message(client, message):
                     return
                 
                 elif state == sm.STATE_CREATE_MAPPING:
-                    mappings = get_user_mappings(db, db_user.id)
+                    r_type = state_data.get("route_type", "normal")
+                    mappings = get_user_mappings(db, db_user.id, route_type=r_type)
+                    markup = webseries_mappings_menu(mappings) if r_type == "webseries" else manage_mappings_menu(mappings)
                     await _respond_or_edit(
                         client, message.chat.id, message, state_data,
                         f"❌ Cancelled.\n\n**Route Configurations** — {len(mappings)} created",
-                        reply_markup=manage_mappings_menu(mappings)
+                        reply_markup=markup
                     )
                     return
+
+                elif state in (sm.STATE_WS_SERIES_NAME, sm.STATE_WS_SERIES_YEAR, sm.STATE_WS_LAST_EPISODE, sm.STATE_WS_END_EMOJI):
+                    mapping_id = state_data.get("mapping_id")
+                    mapping = get_mapping(db, mapping_id)
+                    if mapping:
+                        await _respond_or_edit(
+                            client, message.chat.id, message, state_data,
+                            f"❌ Cancelled.\n\n{_format_mapping_text(mapping)}",
+                            reply_markup=edit_mapping_menu(mapping)
+                        )
+                        return
 
                 elif state in (sm.STATE_ADMIN_ADD_AUTH, sm.STATE_ADMIN_REVOKE_AUTH):
                     users = get_all_users(db)
@@ -1717,11 +1805,82 @@ async def handle_user_message(client, message):
                     "Name cannot be empty. Try again or send /cancel."
                 )
                 return
-            mapping = create_mapping(db, db_user.id, name)
+            r_type = state_data.get("route_type", "normal")
+            mapping = create_mapping(db, db_user.id, name, route_type=r_type)
+            if r_type == "webseries":
+                update_webseries_config(db, mapping.id, series_name=name)
+                mapping = get_mapping(db, mapping.id)
             sm.clear_state(user_id)
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 f"Route **{name}** created! Now configure it:\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_SERIES_NAME:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            if not val:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "Series name cannot be empty. Try again or send /cancel."
+                )
+                return
+            mapping = update_webseries_config(db, mapping_id, series_name=val)
+            sm.clear_state(user_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Series Name updated to `{val}`!\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_SERIES_YEAR:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            new_year = None if val.lower() in ("auto", "clear", "none") else val
+            mapping = update_webseries_config(db, mapping_id, series_year=new_year)
+            sm.clear_state(user_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Series Year updated to `{new_year or 'Auto'}`!\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_LAST_EPISODE:
+            import re as _re
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            m_se = _re.match(r"^[sS]?(\d{1,2})\s*[eE\s]+\s*(\d{1,4})$", val)
+            if m_se:
+                ls, le = int(m_se.group(1)), int(m_se.group(2))
+            elif val.isdigit():
+                ep_num = int(val)
+                ls = 0 if ep_num == 0 else 1
+                le = ep_num
+            else:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Invalid format. Send `S03E76`, `76`, or `0` to reset. Send /cancel to go back."
+                )
+                return
+            mapping = update_webseries_config(db, mapping_id, last_season=ls, last_episode=le)
+            sm.clear_state(user_id)
+            ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Last Episode updated to `{ep_str}`!\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_END_EMOJI:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            new_emoji = None if val.lower() in ("none", "clear", "off") else val
+            mapping = update_webseries_config(db, mapping_id, end_emoji=new_emoji)
+            sm.clear_state(user_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Completion Emoji updated to {new_emoji or 'None'}!\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
             )
 

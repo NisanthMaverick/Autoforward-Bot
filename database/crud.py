@@ -89,6 +89,34 @@ def init_db():
     except Exception as e:
         print(f"[Database] Auto-migration sources/destinations dashboard columns error: {e}")
 
+    # Auto-migration: check webseries columns in mappings
+    try:
+        m_columns = [c['name'] for c in inspector.get_columns('mappings')]
+        with engine.connect() as conn:
+            if 'route_type' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN route_type VARCHAR DEFAULT 'normal' NOT NULL"))
+                conn.commit()
+            if 'series_name' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN series_name VARCHAR"))
+                conn.commit()
+            if 'series_year' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN series_year VARCHAR"))
+                conn.commit()
+            if 'last_season' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN last_season INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+            if 'last_episode' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN last_episode INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+            if 'batch_size' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN batch_size INTEGER DEFAULT 4 NOT NULL"))
+                conn.commit()
+            if 'end_emoji' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN end_emoji VARCHAR"))
+                conn.commit()
+    except Exception as e:
+        print(f"[Database] Auto-migration mappings webseries columns error: {e}")
+
 def get_session():
     return SessionLocal()
 
@@ -226,8 +254,8 @@ def delete_destination(session, dest_id: int):
 
 # ─── MAPPINGS ─────────────────────────────────────────────────────────────────
 
-def create_mapping(session, user_id: int, name: str, account_id: int = None) -> Mapping:
-    mapping = Mapping(user_id=user_id, name=name, account_id=account_id)
+def create_mapping(session, user_id: int, name: str, account_id: int = None, route_type: str = "normal") -> Mapping:
+    mapping = Mapping(user_id=user_id, name=name, account_id=account_id, route_type=route_type)
     session.add(mapping)
     session.commit()
     
@@ -247,8 +275,21 @@ def create_mapping(session, user_id: int, name: str, account_id: int = None) -> 
 def get_mapping(session, mapping_id: int) -> Mapping:
     return session.query(Mapping).filter(Mapping.id == mapping_id).first()
 
-def get_user_mappings(session, user_id: int):
-    return session.query(Mapping).filter(Mapping.user_id == user_id).all()
+def get_user_mappings(session, user_id: int, route_type: str = None):
+    q = session.query(Mapping).filter(Mapping.user_id == user_id)
+    if route_type:
+        q = q.filter(Mapping.route_type == route_type)
+    return q.all()
+
+def update_webseries_config(session, mapping_id: int, **kwargs):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        for k, v in kwargs.items():
+            if hasattr(mapping, k):
+                setattr(mapping, k, v)
+        session.commit()
+        session.refresh(mapping)
+    return mapping
 
 def get_all_mappings(session):
     return session.query(Mapping).order_by(Mapping.id).all()

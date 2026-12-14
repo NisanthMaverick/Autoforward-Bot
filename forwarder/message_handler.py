@@ -10,6 +10,7 @@ from database.crud import (
 )
 from forwarder.filters import passes_filters
 from forwarder.catchup import build_message_link, get_message_signature
+from forwarder.webseries import enqueue_webseries_message
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -155,6 +156,10 @@ async def handle_new_message(client, message, mapping_id: int):
 
         for mapping in mappings:
             if not passes_filters(message, mapping.filters):
+                continue
+
+            if getattr(mapping, "route_type", "normal") == "webseries":
+                await enqueue_webseries_message(client, message, mapping)
                 continue
 
             # Process custom caption / mention removal

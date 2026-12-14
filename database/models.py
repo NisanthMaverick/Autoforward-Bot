@@ -74,6 +74,13 @@ class Mapping(Base):
     forwarded_count = Column(Integer, default=0, nullable=False)
     last_forwarded_link = Column(String, nullable=True)
     last_forwarded_at = Column(String, nullable=True)
+    route_type = Column(String, default="normal", nullable=False)
+    series_name = Column(String, nullable=True)
+    series_year = Column(String, nullable=True)
+    last_season = Column(Integer, default=0, nullable=False)
+    last_episode = Column(Integer, default=0, nullable=False)
+    batch_size = Column(Integer, default=4, nullable=False)
+    end_emoji = Column(String, nullable=True)
 
     user = relationship("User", back_populates="mappings")
     account = relationship("Account", back_populates="mappings")

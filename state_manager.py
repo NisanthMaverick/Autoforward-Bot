@@ -17,6 +17,10 @@ STATE_ADMIN_ADD_AUTH      = "admin_add_auth"
 STATE_ADMIN_REVOKE_AUTH   = "admin_revoke_auth"
 STATE_ADMIN_BROADCAST     = "admin_broadcast"
 STATE_SET_LAST_LINK       = "set_last_link"
+STATE_WS_SERIES_NAME      = "ws_series_name"
+STATE_WS_SERIES_YEAR      = "ws_series_year"
+STATE_WS_LAST_EPISODE     = "ws_last_episode"
+STATE_WS_END_EMOJI        = "ws_end_emoji"
 
 
 # In-memory store: { telegram_user_id: {"state": STATE_*, "data": {...}} }

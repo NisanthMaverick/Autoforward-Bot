@@ -176,10 +176,14 @@ def route_config_type_menu():
         _back("main_menu"),
     ])
 
-def webseries_config_menu():
-    return InlineKeyboardMarkup([
-        _back("manage_mappings"),
-    ])
+def webseries_mappings_menu(mappings):
+    buttons = []
+    for m in mappings:
+        status = "🟢" if m.is_active else "🔴"
+        buttons.append([InlineKeyboardButton(f"{status} {m.name}", callback_data=f"edit_map_{m.id}")])
+    buttons.append([InlineKeyboardButton("➕ Create New Webseries Route", callback_data="create_ws_mapping")])
+    buttons.append(_back("manage_mappings"))
+    return InlineKeyboardMarkup(buttons)
 
 def manage_mappings_menu(mappings):
     buttons = []
@@ -195,8 +199,9 @@ def manage_mappings_menu(mappings):
 def edit_mapping_menu(mapping):
     src_count  = len(mapping.source_links)
     dst_count  = len(mapping.destination_links)
-    
-    return InlineKeyboardMarkup([
+    is_ws = getattr(mapping, "route_type", "normal") == "webseries"
+
+    rows = [
         [
             InlineKeyboardButton(f"📥 Dests ({dst_count})", callback_data=f"map_dst_{mapping.id}"),
             InlineKeyboardButton(f"📤 Sources ({src_count})", callback_data=f"map_src_{mapping.id}")
@@ -209,6 +214,28 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}"),
             InlineKeyboardButton("✍️ Caption Settings", callback_data=f"caption_settings_{mapping.id}")
         ],
+    ]
+
+    if is_ws:
+        s_name = mapping.series_name or "Not Set"
+        s_year = mapping.series_year or "Auto"
+        last_s = getattr(mapping, "last_season", 0) or 0
+        last_e = getattr(mapping, "last_episode", 0) or 0
+        ep_label = f"S{last_s:02d}E{last_e:02d}" if last_e > 0 else "None (0)"
+        emoji_label = mapping.end_emoji or "None"
+        rows.extend([
+            [
+                InlineKeyboardButton(f"🎬 Series: {s_name}", callback_data=f"ws_set_name_{mapping.id}"),
+                InlineKeyboardButton(f"📅 Year: {s_year}", callback_data=f"ws_set_year_{mapping.id}"),
+            ],
+            [
+                InlineKeyboardButton(f"🔢 Last Ep: {ep_label}", callback_data=f"ws_set_ep_{mapping.id}"),
+                InlineKeyboardButton(f"✨ End Emoji: {emoji_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
+            ],
+        ])
+
+    back_target = "webseries_config_menu" if is_ws else "normal_config_menu"
+    rows.extend([
         [
             InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}"),
             InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}")
@@ -219,9 +246,10 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton("🔴 Forwarding: OFF", callback_data=f"start_live_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("🔙 Back", callback_data="normal_config_menu")
+            InlineKeyboardButton("🔙 Back", callback_data=back_target)
         ]
     ])
+    return InlineKeyboardMarkup(rows)
 
 # ─── SOURCE MULTI-SELECT ──────────────────────────────────────────────────────
 
