@@ -125,11 +125,11 @@ def _format_mapping_text(mapping) -> str:
         ls = getattr(mapping, "last_season", 0) or 0
         le = getattr(mapping, "last_episode", 0) or 0
         ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
-        emoji_str = mapping.end_emoji or "None"
+        emoji_str = "Set ✅" if mapping.end_emoji else "None"
         ws_block = (
             f"\n📺 **Webseries Settings:**\n"
             f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
-            f"   • **Last Episode:** `{ep_str}` | **End Emoji:** {emoji_str}\n"
+            f"   • **Last Episode:** `{ep_str}` | **End Sticker:** `{emoji_str}`\n"
         )
 
     return (
@@ -948,8 +948,8 @@ async def _handle_callback_query(client, callback_query):
                 "prompt_msg_id": callback_query.message.id,
             })
             await callback_query.message.edit_text(
-                "✨ **Set Completion Emoji**\n\n"
-                "Send the **emoji** (or short text) to post after all episodes finish uploading (e.g. `🔥` or `✅`).\n"
+                "🎭 **Set Completion Sticker**\n\n"
+                "Send the **Telegram Sticker** you want the bot to post after all episodes finish uploading.\n"
                 "Send `none` to disable.\n\n"
                 "Send /cancel to go back."
             )
@@ -1874,13 +1874,25 @@ async def handle_user_message(client, message):
 
         elif state == sm.STATE_WS_END_EMOJI:
             mapping_id = state_data.get("mapping_id")
-            val = text.strip()
-            new_emoji = None if val.lower() in ("none", "clear", "off") else val
-            mapping = update_webseries_config(db, mapping_id, end_emoji=new_emoji)
+            sticker_obj = getattr(message, "sticker", None)
+            if sticker_obj and getattr(sticker_obj, "file_id", None):
+                new_sticker = sticker_obj.file_id
+                label = "Set ✅"
+            elif text.strip().lower() in ("none", "clear", "off"):
+                new_sticker = None
+                label = "None"
+            else:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Please send a **Telegram Sticker** (or send `none` to disable).\n\n"
+                    "Send /cancel to go back."
+                )
+                return
+            mapping = update_webseries_config(db, mapping_id, end_emoji=new_sticker)
             sm.clear_state(user_id)
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
-                f"✅ Completion Emoji updated to {new_emoji or 'None'}!\n\n{_format_mapping_text(mapping)}",
+                f"✅ Completion Sticker updated to `{label}`!\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
             )
 

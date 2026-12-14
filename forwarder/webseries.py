@@ -259,16 +259,16 @@ async def flush_webseries_buffer(mapping_id: int):
                         max_season = meta["season"]
                         max_episode = meta["episode"]
 
-        # 3. Send configured completion emoji & update last episode
+        # 3. Send configured completion sticker & update last episode
         if uploaded_any:
             if mapping.end_emoji:
                 for dest_link in mapping.destination_links:
                     dest_id = _fix_chat_id(dest_link.destination.chat_id)
                     try:
-                        await client.send_message(chat_id=dest_id, text=mapping.end_emoji)
+                        await client.send_sticker(chat_id=dest_id, sticker=mapping.end_emoji)
                         await asyncio.sleep(0.2)
                     except Exception as e:
-                        print(f"[Webseries] Mapping {mapping_id} -> Emoji error to {dest_id}: {e}")
+                        print(f"[Webseries] Mapping {mapping_id} -> Sticker error to {dest_id}: {e}")
 
             update_webseries_config(
                 db_session,

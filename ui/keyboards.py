@@ -222,7 +222,7 @@ def edit_mapping_menu(mapping):
         last_s = getattr(mapping, "last_season", 0) or 0
         last_e = getattr(mapping, "last_episode", 0) or 0
         ep_label = f"S{last_s:02d}E{last_e:02d}" if last_e > 0 else "None (0)"
-        emoji_label = mapping.end_emoji or "None"
+        sticker_label = "Set ✅" if mapping.end_emoji else "None"
         rows.extend([
             [
                 InlineKeyboardButton(f"🎬 Series: {s_name}", callback_data=f"ws_set_name_{mapping.id}"),
@@ -230,7 +230,7 @@ def edit_mapping_menu(mapping):
             ],
             [
                 InlineKeyboardButton(f"🔢 Last Ep: {ep_label}", callback_data=f"ws_set_ep_{mapping.id}"),
-                InlineKeyboardButton(f"✨ End Emoji: {emoji_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
+                InlineKeyboardButton(f"🎭 End Sticker: {sticker_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
             ],
         ])
 
