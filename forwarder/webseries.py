@@ -667,8 +667,17 @@ async def enqueue_webseries_message(client, message, mapping):
     _webseries_clients[mapping.id] = client
 
     wait_hours = getattr(mapping, "quality_wait_hours", 2)
-    present_q = {x["meta"]["quality"].lower() for x in buf}
-    all_qualities_arrived = bool(allowed_q) and all(q in present_q for q in allowed_q)
+    all_ep_keys = {(x["meta"]["season"], x["meta"]["episode"]) for x in buf}
+    eps_by_q: dict[str, set[tuple[int, int]]] = {}
+    for x in buf:
+        ql = x["meta"]["quality"].lower()
+        eps_by_q.setdefault(ql, set()).add((x["meta"]["season"], x["meta"]["episode"]))
+
+    # Every selected quality must be present AND have every episode seen in the buffer
+    all_qualities_arrived = (
+        bool(allowed_q)
+        and all(q in eps_by_q and eps_by_q[q] == all_ep_keys for q in allowed_q)
+    )
 
     # If wait is disabled (0) OR all selected qualities have arrived, use 15s debounce flush
     if wait_hours <= 0 or all_qualities_arrived:
@@ -686,7 +695,11 @@ async def enqueue_webseries_message(client, message, mapping):
         _webseries_timers[mapping.id] = asyncio.create_task(_delayed_flush())
         return
 
-    # Otherwise, hold in buffer and start the wait/notification loop if not already running
+    # Otherwise, cancel any pending 15s flush and hold in buffer until all qualities/episodes arrive
+    old_task = _webseries_timers.pop(mapping.id, None)
+    if old_task and not old_task.done():
+        old_task.cancel()
+
     if mapping.id not in _webseries_wait_started:
         _webseries_wait_started[mapping.id] = datetime.now()
         counts, received, missing = _get_buffer_quality_summary(mapping, buf)
