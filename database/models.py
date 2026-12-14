@@ -85,6 +85,9 @@ class Mapping(Base):
     bold_header = Column(Boolean, default=True, nullable=False)
     header_styles = Column(JSON, default=lambda: ["bold"], nullable=True)
     allowed_qualities = Column(JSON, default=list, nullable=False)
+    quality_wait_hours = Column(Integer, default=2, nullable=False)
+    wait_notify_enabled = Column(Boolean, default=True, nullable=False)
+    wait_notify_interval_mins = Column(Integer, default=60, nullable=False)
 
     user = relationship("User", back_populates="mappings")
     account = relationship("Account", back_populates="mappings")

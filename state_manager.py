@@ -23,6 +23,8 @@ STATE_WS_LAST_EPISODE     = "ws_last_episode"
 STATE_WS_END_EMOJI        = "ws_end_emoji"
 STATE_WS_BATCH_SIZE       = "ws_batch_size"
 STATE_WS_HEADER_FORMAT    = "ws_header_format"
+STATE_WS_WAIT_HOURS       = "ws_wait_hours"
+STATE_WS_NOTIFY_MINS      = "ws_notify_mins"
 STATE_SET_LOG_CHANNEL     = "set_log_channel"
 
 

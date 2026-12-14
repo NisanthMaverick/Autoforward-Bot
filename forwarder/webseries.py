@@ -15,6 +15,8 @@ from database.crud import (
 # In-memory buffers per mapping_id: { mapping_id: list[dict] }
 _webseries_buffers: dict[int, list[dict]] = {}
 _webseries_timers: dict[int, asyncio.Task] = {}
+_webseries_wait_tasks: dict[int, asyncio.Task] = {}
+_webseries_wait_started: dict[int, datetime] = {}
 _webseries_clients: dict[int, object] = {}
 _webseries_locks: dict[int, asyncio.Lock] = {}
 
@@ -260,6 +262,10 @@ async def flush_webseries_buffer(mapping_id: int):
     async with lock:
         items = _webseries_buffers.pop(mapping_id, [])
         _webseries_timers.pop(mapping_id, None)
+        wait_task = _webseries_wait_tasks.pop(mapping_id, None)
+        if wait_task and not wait_task.done() and wait_task is not asyncio.current_task():
+            wait_task.cancel()
+        _webseries_wait_started.pop(mapping_id, None)
         fallback_client = _webseries_clients.pop(mapping_id, None)
 
         if not items:
@@ -394,11 +400,248 @@ async def flush_webseries_buffer(mapping_id: int):
             db_session.close()
 
 
+def _format_duration(seconds: float) -> str:
+    total_mins = max(0, int(round(seconds / 60)))
+    hours, mins = divmod(total_mins, 60)
+    if hours > 0 and mins > 0:
+        return f"{hours}h {mins}m"
+    if hours > 0:
+        return f"{hours}h"
+    return f"{mins}m"
+
+
+def _get_buffer_quality_summary(mapping, items: list[dict]):
+    counts: dict[str, int] = {}
+    for it in items:
+        q = it["meta"]["quality"]
+        counts[q] = counts.get(q, 0) + 1
+    received = sorted(counts.keys(), key=lambda q: _QUALITY_ORDER.get(q.lower(), 99))
+    allowed = list(getattr(mapping, "allowed_qualities", None) or [])
+    present_lower = {q.lower() for q in received}
+    missing = [q for q in allowed if q.lower() not in present_lower]
+    missing.sort(key=lambda q: _QUALITY_ORDER.get(q.lower(), 99))
+    return counts, received, missing
+
+
+def get_webseries_wait_status(mapping_id: int) -> dict | None:
+    items = _webseries_buffers.get(mapping_id)
+    if not items:
+        return None
+    counts: dict[str, int] = {}
+    for it in items:
+        q = it["meta"]["quality"]
+        counts[q] = counts.get(q, 0) + 1
+    started = _webseries_wait_started.get(mapping_id)
+    elapsed = (datetime.now() - started).total_seconds() if started else 0
+    return {
+        "total_files": len(items),
+        "counts": counts,
+        "elapsed_secs": elapsed,
+        "is_waiting": mapping_id in _webseries_wait_tasks,
+    }
+
+
+async def _send_wait_alert(
+    mapping_id: int,
+    elapsed_secs: float,
+    remaining_secs: float,
+    expired: bool = False,
+):
+    from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from forwarder.logger import send_log_message
+    import config
+
+    items = list(_webseries_buffers.get(mapping_id, []))
+    if not items:
+        return
+
+    db_session = get_session()
+    try:
+        mapping = get_mapping(db_session, mapping_id)
+        if not mapping:
+            return
+        series_label = mapping.series_name or mapping.name
+        wait_hours = getattr(mapping, "quality_wait_hours", 2)
+        counts, received, missing = _get_buffer_quality_summary(mapping, items)
+        owner_id = mapping.user.telegram_id if mapping.user else 0
+    finally:
+        db_session.close()
+
+    rec_str = ", ".join(f"{q} ({counts[q]})" for q in received) or "None"
+    miss_str = ", ".join(missing) if missing else "Unknown (All Qualities enabled)"
+    elapsed_str = _format_duration(elapsed_secs)
+
+    if expired:
+        title = "⏰ **Webseries Quality Wait Expired**"
+        status_line = (
+            f"• **Max Wait Reached:** `{wait_hours}h` (waited `{elapsed_str}`)\n"
+            f"Files were **not** auto-uploaded because all qualities were not received. "
+            f"Please choose to upload available files, extend wait, or dismiss to upload manually."
+        )
+        buttons = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 Upload Available Now", callback_data=f"ws_wait_upload_{mapping_id}")],
+            [
+                InlineKeyboardButton(f"⏳ Wait Another {wait_hours}h", callback_data=f"ws_wait_extend_{mapping_id}"),
+                InlineKeyboardButton("🗑️ Dismiss (Manual)", callback_data=f"ws_wait_dismiss_{mapping_id}"),
+            ],
+        ])
+    else:
+        rem_str = _format_duration(remaining_secs)
+        title = "⏳ **Webseries Waiting for Qualities**"
+        status_line = (
+            f"• **Waited:** `{elapsed_str}` | **Remaining:** `{rem_str}`\n"
+            f"All expected qualities have not arrived yet. Upload available files now, continue waiting, or dismiss to upload manually?"
+        )
+        buttons = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📤 Upload Now", callback_data=f"ws_wait_upload_{mapping_id}")],
+            [
+                InlineKeyboardButton("⏳ Continue Waiting", callback_data=f"ws_wait_continue_{mapping_id}"),
+                InlineKeyboardButton("🗑️ Dismiss (Manual)", callback_data=f"ws_wait_dismiss_{mapping_id}"),
+            ],
+        ])
+
+    msg_text = (
+        f"{title}\n\n"
+        f"• **Series:** `{series_label}`\n"
+        f"• **Received:** `{rec_str}`\n"
+        f"• **Missing:** `{miss_str}`\n"
+        f"{status_line}"
+    )
+
+    sender = None
+    try:
+        import main
+        if getattr(main, "app", None) and getattr(main.app, "is_connected", False):
+            sender = main.app
+    except Exception:
+        pass
+    if not sender:
+        sender = _webseries_clients.get(mapping_id)
+
+    recipients = []
+    if config.ADMIN_USER_ID:
+        recipients.append(config.ADMIN_USER_ID)
+    if owner_id and owner_id not in recipients:
+        recipients.append(owner_id)
+
+    if sender:
+        for chat_id in recipients:
+            try:
+                await sender.send_message(chat_id=chat_id, text=msg_text, reply_markup=buttons)
+            except Exception as e:
+                print(f"[Webseries] Failed wait alert to {chat_id}: {e}")
+
+    await send_log_message(
+        sender,
+        f"{title}\n"
+        f"• **Series:** `{series_label}`\n"
+        f"• **Received:** `{rec_str}`\n"
+        f"• **Missing:** `{miss_str}`\n"
+        f"• **Waited:** `{elapsed_str}`",
+    )
+
+
+async def _webseries_wait_loop(mapping_id: int):
+    """Periodically notify admin while waiting for remaining qualities, until max wait expires."""
+    try:
+        next_notify_at = None
+        while True:
+            await asyncio.sleep(30)
+
+            if not _webseries_buffers.get(mapping_id):
+                break
+
+            db_session = get_session()
+            try:
+                mapping = get_mapping(db_session, mapping_id)
+                if not mapping:
+                    break
+                wait_hours = getattr(mapping, "quality_wait_hours", 2)
+                notify_enabled = getattr(mapping, "wait_notify_enabled", True)
+                interval_mins = max(1, getattr(mapping, "wait_notify_interval_mins", 60) or 60)
+            finally:
+                db_session.close()
+
+            if wait_hours <= 0:
+                await flush_webseries_buffer(mapping_id)
+                break
+
+            started = _webseries_wait_started.get(mapping_id)
+            if not started:
+                started = datetime.now()
+                _webseries_wait_started[mapping_id] = started
+
+            elapsed = (datetime.now() - started).total_seconds()
+            max_wait_secs = wait_hours * 3600
+            remaining = max_wait_secs - elapsed
+
+            interval_secs = interval_mins * 60
+            if next_notify_at is None:
+                next_notify_at = interval_secs
+
+            if remaining <= 0:
+                await _send_wait_alert(mapping_id, elapsed, 0, expired=True)
+                break
+
+            if notify_enabled and elapsed >= next_notify_at:
+                await _send_wait_alert(mapping_id, elapsed, remaining, expired=False)
+                while next_notify_at <= elapsed:
+                    next_notify_at += interval_secs
+    except asyncio.CancelledError:
+        pass
+
+
+async def force_upload_webseries_buffer(mapping_id: int) -> bool:
+    """Immediately flush whatever is buffered for mapping_id."""
+    if not _webseries_buffers.get(mapping_id):
+        return False
+    old_timer = _webseries_timers.pop(mapping_id, None)
+    if old_timer and not old_timer.done():
+        old_timer.cancel()
+    old_wait = _webseries_wait_tasks.pop(mapping_id, None)
+    if old_wait and not old_wait.done():
+        old_wait.cancel()
+    _webseries_wait_started.pop(mapping_id, None)
+    await flush_webseries_buffer(mapping_id)
+    return True
+
+
+async def dismiss_webseries_buffer(mapping_id: int) -> int:
+    """Discard buffered files for mapping_id without uploading."""
+    lock = _webseries_locks.setdefault(mapping_id, asyncio.Lock())
+    async with lock:
+        items = _webseries_buffers.pop(mapping_id, [])
+        old_timer = _webseries_timers.pop(mapping_id, None)
+        if old_timer and not old_timer.done():
+            old_timer.cancel()
+        old_wait = _webseries_wait_tasks.pop(mapping_id, None)
+        if old_wait and not old_wait.done():
+            old_wait.cancel()
+        _webseries_wait_started.pop(mapping_id, None)
+        _webseries_clients.pop(mapping_id, None)
+        return len(items)
+
+
+async def extend_webseries_wait(mapping_id: int) -> bool:
+    """Restart the wait timer for mapping_id if buffer still has items."""
+    if not _webseries_buffers.get(mapping_id):
+        return False
+    _webseries_wait_started[mapping_id] = datetime.now()
+    old_wait = _webseries_wait_tasks.pop(mapping_id, None)
+    if old_wait and not old_wait.done():
+        old_wait.cancel()
+    _webseries_wait_tasks[mapping_id] = asyncio.create_task(_webseries_wait_loop(mapping_id))
+    return True
+
+
 async def enqueue_webseries_message(client, message, mapping):
     """
     Validate incoming message against series_name and last_season/last_episode,
-    buffer it by quality, and schedule a debounced flush.
+    buffer it by quality, wait for all configured qualities if quality_wait_hours > 0,
+    and schedule a debounced flush once ready.
     """
+    from forwarder.logger import send_log_message
+
     meta = parse_webseries_metadata(message, series_name=mapping.series_name)
     if not meta:
         return
@@ -423,16 +666,41 @@ async def enqueue_webseries_message(client, message, mapping):
     buf.append({"message": message, "meta": meta})
     _webseries_clients[mapping.id] = client
 
-    # Reset debounce timer (15s after last file arrives)
-    old_task = _webseries_timers.get(mapping.id)
-    if old_task and not old_task.done():
-        old_task.cancel()
+    wait_hours = getattr(mapping, "quality_wait_hours", 2)
+    present_q = {x["meta"]["quality"].lower() for x in buf}
+    all_qualities_arrived = bool(allowed_q) and all(q in present_q for q in allowed_q)
 
-    async def _delayed_flush():
-        try:
-            await asyncio.sleep(15)
-            await flush_webseries_buffer(mapping.id)
-        except asyncio.CancelledError:
-            pass
+    # If wait is disabled (0) OR all selected qualities have arrived, use 15s debounce flush
+    if wait_hours <= 0 or all_qualities_arrived:
+        old_task = _webseries_timers.get(mapping.id)
+        if old_task and not old_task.done():
+            old_task.cancel()
 
-    _webseries_timers[mapping.id] = asyncio.create_task(_delayed_flush())
+        async def _delayed_flush():
+            try:
+                await asyncio.sleep(15)
+                await flush_webseries_buffer(mapping.id)
+            except asyncio.CancelledError:
+                pass
+
+        _webseries_timers[mapping.id] = asyncio.create_task(_delayed_flush())
+        return
+
+    # Otherwise, hold in buffer and start the wait/notification loop if not already running
+    if mapping.id not in _webseries_wait_started:
+        _webseries_wait_started[mapping.id] = datetime.now()
+        counts, received, missing = _get_buffer_quality_summary(mapping, buf)
+        rec_str = ", ".join(received)
+        miss_str = ", ".join(missing) if missing else "Other qualities"
+        await send_log_message(
+            client,
+            f"⏳ **Webseries Waiting for Qualities**\n"
+            f"• **Series:** `{mapping.series_name or mapping.name}`\n"
+            f"• **First Received:** `{rec_str}`\n"
+            f"• **Waiting For:** `{miss_str}`\n"
+            f"• **Max Wait:** `{wait_hours}h`",
+        )
+
+    existing_wait = _webseries_wait_tasks.get(mapping.id)
+    if not existing_wait or existing_wait.done():
+        _webseries_wait_tasks[mapping.id] = asyncio.create_task(_webseries_wait_loop(mapping.id))

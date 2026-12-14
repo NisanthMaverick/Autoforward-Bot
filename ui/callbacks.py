@@ -39,6 +39,7 @@ from ui.keyboards import (
     manage_accounts_menu, account_item_menu,
     manage_mappings_menu, edit_mapping_menu, mapping_settings_menu,
     route_config_type_menu, webseries_mappings_menu, ws_qualities_menu,
+    ws_wait_menu,
     SUPPORTED_HEADER_STYLES, ws_header_styles_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
@@ -50,7 +51,14 @@ from ui.keyboards import (
     forward_live_sync_menu, forward_paused_sync_menu,
     forward_mismatch_menu,
 )
-from forwarder.webseries import DEFAULT_HEADER_TEMPLATE, extract_series_name_from_message
+from forwarder.webseries import (
+    DEFAULT_HEADER_TEMPLATE,
+    extract_series_name_from_message,
+    get_webseries_wait_status,
+    force_upload_webseries_buffer,
+    dismiss_webseries_buffer,
+    extend_webseries_wait,
+)
 from forwarder.logger import send_log_message
 from forwarder.catchup import (
     parse_message_link,
@@ -71,6 +79,36 @@ def _is_authorized(user_id: int) -> bool:
     finally:
         db.close()
 
+
+
+def _format_ws_wait_text(mapping, wait_status: dict | None = None) -> str:
+    wait_hrs = getattr(mapping, "quality_wait_hours", 2)
+    wait_str = f"{wait_hrs}h" if wait_hrs > 0 else "Off (Immediate 15s)"
+    notify_on = getattr(mapping, "wait_notify_enabled", True)
+    notify_mins = getattr(mapping, "wait_notify_interval_mins", 60) or 60
+    n_int_str = f"{notify_mins // 60}h" if notify_mins % 60 == 0 else f"{notify_mins}m"
+    q_list = getattr(mapping, "allowed_qualities", None) or []
+    q_str = ", ".join(q_list) if q_list else "All (Tip: select target qualities in 🎞️ Qualities)"
+
+    buf_block = ""
+    if wait_status:
+        counts_str = ", ".join(f"{q} ({c})" for q, c in wait_status["counts"].items())
+        mins_el = int(wait_status["elapsed_secs"] // 60)
+        buf_block = (
+            f"\n📦 **Currently Waiting:** `{wait_status['total_files']} files` ({counts_str})\n"
+            f"⏱️ **Elapsed:** `{mins_el}m`\n"
+        )
+
+    return (
+        f"⏳ **Webseries Quality Wait & Notifications**\n\n"
+        f"When a higher quality (e.g. `720p` or `1080p`) arrives before lower qualities (e.g. `480p`), "
+        f"the bot waits until **all selected qualities** arrive, then uploads them in ascending order.\n\n"
+        f"• **Max Wait Time:** `{wait_str}`\n"
+        f"• **Target Qualities:** `{q_str}`\n"
+        f"• **Admin Notifications:** `{'ON' if notify_on else 'OFF'}`\n"
+        f"• **Notify Interval:** `Every {n_int_str}`\n"
+        f"{buf_block}"
+    )
 
 
 def _format_mapping_text(mapping) -> str:
@@ -139,11 +177,18 @@ def _format_mapping_text(mapping) -> str:
         hdr_fmt = "Custom" if getattr(mapping, "header_template", None) else "Default"
         q_list = getattr(mapping, "allowed_qualities", None) or []
         q_str = ", ".join(q_list) if q_list else "All"
+        wait_hrs = getattr(mapping, "quality_wait_hours", 2)
+        wait_str = f"{wait_hrs}h" if wait_hrs > 0 else "Off (15s)"
+        notify_on = getattr(mapping, "wait_notify_enabled", True)
+        notify_mins = getattr(mapping, "wait_notify_interval_mins", 60) or 60
+        n_int_str = f"{notify_mins // 60}h" if notify_mins % 60 == 0 else f"{notify_mins}m"
+        notify_str = f"ON (every {n_int_str})" if notify_on else "OFF"
         ws_block = (
             f"\n📺 **Webseries Settings:**\n"
             f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
             f"   • **Last Episode:** `{ep_str}` | **Weekly Eps:** `{batch_sz}`\n"
             f"   • **Qualities:** `{q_str}` | **Header:** `{hdr_fmt}`\n"
+            f"   • **Quality Wait:** `{wait_str}` | **Wait Notify:** `{notify_str}`\n"
             f"   • **Header Style:** `{styles_str}` | **Forward Tag:** `{tag_str}`\n"
             f"   • **End Sticker:** `{emoji_str}`\n"
         )
@@ -1134,6 +1179,140 @@ async def _handle_callback_query(client, callback_query):
                     reply_markup=ws_qualities_menu(mapping_id, [])
                 )
 
+        elif data.startswith("ws_wait_menu_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                wait_status = get_webseries_wait_status(mapping_id)
+                await callback_query.message.edit_text(
+                    _format_ws_wait_text(mapping, wait_status),
+                    reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
+                )
+
+        elif data.startswith("ws_wait_set_"):
+            parts = data.split("_")
+            hrs = int(parts[3])
+            mapping_id = int(parts[4])
+            mapping = update_webseries_config(db, mapping_id, quality_wait_hours=hrs)
+            if mapping:
+                label = f"{hrs}h" if hrs > 0 else "Off (15s)"
+                await send_log_message(client, f"⚙️ **Webseries Quality Wait Updated**\n• Route: `{mapping.name}`\n• Max Wait: `{label}`")
+                wait_status = get_webseries_wait_status(mapping_id)
+                await callback_query.message.edit_text(
+                    _format_ws_wait_text(mapping, wait_status),
+                    reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
+                )
+
+        elif data.startswith("ws_wait_custom_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_WAIT_HOURS, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "⏳ **Custom Quality Wait Time**\n\n"
+                "Send the maximum number of **hours** to wait for all selected qualities (e.g. `2`, `12`, `24`, `48`, or `0` to disable).\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_wait_ntoggle_m_"):
+            mapping_id = int(data.split("_")[4])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                new_val = not getattr(mapping, "wait_notify_enabled", True)
+                mapping = update_webseries_config(db, mapping_id, wait_notify_enabled=new_val)
+                await send_log_message(client, f"⚙️ **Webseries Wait Notify**\n• Route: `{mapping.name}`\n• Notifications: `{'ON' if new_val else 'OFF'}`")
+                await callback_query.message.edit_text(
+                    _format_mapping_text(mapping),
+                    reply_markup=mapping_settings_menu(mapping)
+                )
+
+        elif data.startswith("ws_wait_ntoggle_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                new_val = not getattr(mapping, "wait_notify_enabled", True)
+                mapping = update_webseries_config(db, mapping_id, wait_notify_enabled=new_val)
+                await send_log_message(client, f"⚙️ **Webseries Wait Notify**\n• Route: `{mapping.name}`\n• Notifications: `{'ON' if new_val else 'OFF'}`")
+                wait_status = get_webseries_wait_status(mapping_id)
+                await callback_query.message.edit_text(
+                    _format_ws_wait_text(mapping, wait_status),
+                    reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
+                )
+
+        elif data.startswith("ws_wait_nint_"):
+            parts = data.split("_")
+            mins = int(parts[3])
+            mapping_id = int(parts[4])
+            mapping = update_webseries_config(db, mapping_id, wait_notify_interval_mins=mins)
+            if mapping:
+                lbl = f"{mins // 60}h" if mins % 60 == 0 else f"{mins}m"
+                await send_log_message(client, f"⚙️ **Webseries Notify Interval Updated**\n• Route: `{mapping.name}`\n• Interval: `{lbl}`")
+                wait_status = get_webseries_wait_status(mapping_id)
+                await callback_query.message.edit_text(
+                    _format_ws_wait_text(mapping, wait_status),
+                    reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
+                )
+
+        elif data.startswith("ws_wait_ncustom_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_NOTIFY_MINS, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "🔔 **Custom Notification Interval**\n\n"
+                "Send the interval in **minutes** (e.g. `15`, `30`, `60` for 1h, `180` for 3h).\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_wait_upload_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            series_label = (mapping.series_name or mapping.name) if mapping else str(mapping_id)
+            ok = await force_upload_webseries_buffer(mapping_id)
+            if ok:
+                await send_log_message(client, f"📤 **Manual Upload Triggered**\n• Series: `{series_label}`\n• Action: `Uploaded buffered qualities immediately`")
+                await callback_query.message.edit_text(
+                    f"✅ **Uploaded!**\n\nAll currently buffered files for `{series_label}` have been uploaded in ascending quality order."
+                )
+            else:
+                await callback_query.answer("Buffer is already empty.", show_alert=True)
+
+        elif data.startswith("ws_wait_continue_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            series_label = (mapping.series_name or mapping.name) if mapping else str(mapping_id)
+            await send_log_message(client, f"⏳ **Wait Continued**\n• Series: `{series_label}`\n• Action: `Admin chose to continue waiting`")
+            await callback_query.message.edit_text(
+                f"⏳ **Continuing to Wait**\n\nBot will keep waiting for the remaining qualities of `{series_label}`."
+            )
+
+        elif data.startswith("ws_wait_extend_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            series_label = (mapping.series_name or mapping.name) if mapping else str(mapping_id)
+            wait_hrs = getattr(mapping, "quality_wait_hours", 2) if mapping else 2
+            ok = await extend_webseries_wait(mapping_id)
+            if ok:
+                await send_log_message(client, f"⏳ **Wait Extended**\n• Series: `{series_label}`\n• Extended By: `{wait_hrs}h`")
+                await callback_query.message.edit_text(
+                    f"⏳ **Wait Extended by {wait_hrs}h**\n\nBot will continue waiting for the remaining qualities of `{series_label}`."
+                )
+            else:
+                await callback_query.answer("Buffer is already empty.", show_alert=True)
+
+        elif data.startswith("ws_wait_dismiss_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            series_label = (mapping.series_name or mapping.name) if mapping else str(mapping_id)
+            count = await dismiss_webseries_buffer(mapping_id)
+            await send_log_message(client, f"🗑️ **Wait Buffer Dismissed**\n• Series: `{series_label}`\n• Discarded Files: `{count}`\n• Note: `Admin chose manual upload`")
+            await callback_query.message.edit_text(
+                f"🗑️ **Dismissed ({count} files cleared)**\n\n"
+                f"Buffered files for `{series_label}` were cleared. Please upload them manually if needed."
+            )
+
         # ── MAPPING DETAIL ─────────────────────────────────────────────────────
         elif data.startswith("edit_map_"):
             mapping_id = int(data.split("_")[2])
@@ -1827,6 +2006,7 @@ async def handle_user_message(client, message):
                     sm.STATE_WS_SERIES_NAME, sm.STATE_WS_SERIES_YEAR,
                     sm.STATE_WS_LAST_EPISODE, sm.STATE_WS_END_EMOJI,
                     sm.STATE_WS_BATCH_SIZE, sm.STATE_WS_HEADER_FORMAT,
+                    sm.STATE_WS_WAIT_HOURS, sm.STATE_WS_NOTIFY_MINS,
                 ):
                     mapping_id = state_data.get("mapping_id")
                     mapping = get_mapping(db, mapping_id)
@@ -2139,6 +2319,48 @@ async def handle_user_message(client, message):
                 client, message.chat.id, message, state_data,
                 f"✅ Header Format updated!\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_WAIT_HOURS:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            if not val.isdigit() or int(val) < 0:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Please send a non-negative integer for hours (e.g. `0`, `2`, `24`). Send /cancel to go back."
+                )
+                return
+            hrs = int(val)
+            mapping = update_webseries_config(db, mapping_id, quality_wait_hours=hrs)
+            sm.clear_state(user_id)
+            lbl = f"{hrs}h" if hrs > 0 else "Off (15s)"
+            await send_log_message(client, f"⚙️ **Webseries Quality Wait Updated**\n• Route: `{mapping.name}`\n• Max Wait: `{lbl}`")
+            wait_status = get_webseries_wait_status(mapping_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Max Quality Wait set to `{lbl}`!\n\n{_format_ws_wait_text(mapping, wait_status)}",
+                reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
+            )
+
+        elif state == sm.STATE_WS_NOTIFY_MINS:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            if not val.isdigit() or int(val) < 1:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Please send a positive number of minutes (e.g. `15`, `60`, `120`). Send /cancel to go back."
+                )
+                return
+            mins = int(val)
+            mapping = update_webseries_config(db, mapping_id, wait_notify_interval_mins=mins)
+            sm.clear_state(user_id)
+            lbl = f"{mins // 60}h" if mins % 60 == 0 else f"{mins}m"
+            await send_log_message(client, f"⚙️ **Webseries Notify Interval Updated**\n• Route: `{mapping.name}`\n• Interval: `{lbl}`")
+            wait_status = get_webseries_wait_status(mapping_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Notification Interval set to `Every {lbl}`!\n\n{_format_ws_wait_text(mapping, wait_status)}",
+                reply_markup=ws_wait_menu(mapping, has_buffer=bool(wait_status))
             )
 
         elif state == sm.STATE_SET_LOG_CHANNEL:

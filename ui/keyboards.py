@@ -271,6 +271,12 @@ def mapping_settings_menu(mapping):
             style_label = f"{len(h_styles)} styles"
         q_list = getattr(mapping, "allowed_qualities", None) or []
         q_label = ", ".join(q_list) if q_list else "All"
+        wait_hrs = getattr(mapping, "quality_wait_hours", 2)
+        wait_label = f"{wait_hrs}h" if wait_hrs > 0 else "Off"
+        notify_on = getattr(mapping, "wait_notify_enabled", True)
+        notify_mins = getattr(mapping, "wait_notify_interval_mins", 60) or 60
+        n_int_label = f"{notify_mins // 60}h" if notify_mins % 60 == 0 else f"{notify_mins}m"
+        notify_label = f"ON ({n_int_label})" if notify_on else "OFF"
         rows.extend([
             [
                 InlineKeyboardButton(f"🎬 Series: {s_name}", callback_data=f"ws_set_name_{mapping.id}"),
@@ -283,6 +289,10 @@ def mapping_settings_menu(mapping):
             [
                 InlineKeyboardButton(f"🎞️ Qualities: {q_label}", callback_data=f"ws_qualities_{mapping.id}"),
                 InlineKeyboardButton(f"📝 Header Format", callback_data=f"ws_set_header_{mapping.id}"),
+            ],
+            [
+                InlineKeyboardButton(f"⏳ Quality Wait: {wait_label}", callback_data=f"ws_wait_menu_{mapping.id}"),
+                InlineKeyboardButton(f"🔔 Notify: {notify_label}", callback_data=f"ws_wait_ntoggle_m_{mapping.id}"),
             ],
             [
                 InlineKeyboardButton(f"🎨 Header Style: {style_label}", callback_data=f"ws_header_styles_{mapping.id}"),
@@ -341,7 +351,61 @@ def ws_qualities_menu(mapping_id: int, allowed_qualities: list):
         buttons.append(row)
     if selected:
         buttons.append([InlineKeyboardButton("🗑️ Allow All Qualities", callback_data=f"ws_q_clear_{mapping_id}")])
+    buttons.append([InlineKeyboardButton("⏳ Quality Wait & Notify Settings", callback_data=f"ws_wait_menu_{mapping_id}")])
     buttons.append(_back(f"map_settings_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
+
+def ws_wait_menu(mapping, has_buffer: bool = False):
+    wait_hrs = getattr(mapping, "quality_wait_hours", 2)
+    notify_on = getattr(mapping, "wait_notify_enabled", True)
+    notify_mins = getattr(mapping, "wait_notify_interval_mins", 60) or 60
+    mid = mapping.id
+
+    def _wbtn(label, hrs):
+        mark = "✅ " if wait_hrs == hrs else ""
+        return InlineKeyboardButton(f"{mark}{label}", callback_data=f"ws_wait_set_{hrs}_{mid}")
+
+    def _nbtn(label, mins):
+        mark = "✅ " if notify_mins == mins else ""
+        return InlineKeyboardButton(f"{mark}{label}", callback_data=f"ws_wait_nint_{mins}_{mid}")
+
+    buttons = [
+        [
+            _wbtn("Off (15s)", 0),
+            _wbtn("1h", 1),
+            _wbtn("2h (Default)", 2),
+        ],
+        [
+            _wbtn("6h", 6),
+            _wbtn("12h", 12),
+            _wbtn("24h", 24),
+        ],
+        [
+            InlineKeyboardButton("✏️ Custom Wait Hours", callback_data=f"ws_wait_custom_{mid}"),
+        ],
+        [
+            InlineKeyboardButton(
+                f"🔔 Admin Notifications: {'✅ ON' if notify_on else '❌ OFF'}",
+                callback_data=f"ws_wait_ntoggle_{mid}",
+            ),
+        ],
+        [
+            _nbtn("30m", 30),
+            _nbtn("1h (Default)", 60),
+            _nbtn("2h", 120),
+            _nbtn("4h", 240),
+        ],
+        [
+            InlineKeyboardButton("✏️ Custom Notify Interval (mins)", callback_data=f"ws_wait_ncustom_{mid}"),
+        ],
+    ]
+    if has_buffer:
+        buttons.append([
+            InlineKeyboardButton("📤 Upload Buffered Now", callback_data=f"ws_wait_upload_{mid}"),
+            InlineKeyboardButton("🗑️ Dismiss Buffer", callback_data=f"ws_wait_dismiss_{mid}"),
+        ])
+    buttons.append(_back(f"map_settings_{mid}"))
     return InlineKeyboardMarkup(buttons)
 
 

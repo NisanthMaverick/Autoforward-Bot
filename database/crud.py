@@ -126,6 +126,15 @@ def init_db():
             if 'allowed_qualities' not in m_columns:
                 conn.execute(text("ALTER TABLE mappings ADD COLUMN allowed_qualities JSON DEFAULT '[]' NOT NULL"))
                 conn.commit()
+            if 'quality_wait_hours' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN quality_wait_hours INTEGER DEFAULT 2 NOT NULL"))
+                conn.commit()
+            if 'wait_notify_enabled' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN wait_notify_enabled BOOLEAN DEFAULT TRUE NOT NULL"))
+                conn.commit()
+            if 'wait_notify_interval_mins' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN wait_notify_interval_mins INTEGER DEFAULT 60 NOT NULL"))
+                conn.commit()
     except Exception as e:
         print(f"[Database] Auto-migration mappings webseries columns error: {e}")
 
