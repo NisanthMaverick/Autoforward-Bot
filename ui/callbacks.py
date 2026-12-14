@@ -37,7 +37,7 @@ from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
     manage_destinations_menu, dest_item_menu,
     manage_accounts_menu, account_item_menu,
-    manage_mappings_menu, edit_mapping_menu,
+    manage_mappings_menu, edit_mapping_menu, mapping_settings_menu,
     route_config_type_menu, webseries_mappings_menu, ws_qualities_menu,
     SUPPORTED_HEADER_STYLES, ws_header_styles_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
@@ -1091,10 +1091,10 @@ async def _handle_callback_query(client, callback_query):
             mapping = get_mapping(db, mapping_id)
             if mapping:
                 tag_on = getattr(mapping.filters, "forward_tag", True)
-                await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Forward Tag: `{'ON' if tag_on else 'OFF'}`")
+                await send_log_message(client, f"⚙️ **Route Updated**\n• Route: `{mapping.name}`\n• Forward Tag: `{'ON' if tag_on else 'OFF'}`")
                 await callback_query.message.edit_text(
                     _format_mapping_text(mapping),
-                    reply_markup=edit_mapping_menu(mapping)
+                    reply_markup=mapping_settings_menu(mapping)
                 )
 
         elif data.startswith("ws_qualities_"):
@@ -1279,6 +1279,16 @@ async def _handle_callback_query(client, callback_query):
                 reply_markup=edit_mapping_menu(mapping)
             )
 
+        # ── ROUTE SETTINGS SUBMENU ─────────────────────────────────────────────
+        elif data.startswith("map_settings_"):
+            mapping_id = int(data.split("_")[2])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                await callback_query.message.edit_text(
+                    _format_mapping_text(mapping),
+                    reply_markup=mapping_settings_menu(mapping)
+                )
+
         # ── ACCOUNT PICKER ─────────────────────────────────────────────────────
         elif data.startswith("map_acc_"):
             mapping_id = int(data.split("_")[2])
@@ -1300,7 +1310,7 @@ async def _handle_callback_query(client, callback_query):
             mapping = get_mapping(db, mapping_id)
             await callback_query.message.edit_text(
                 _format_mapping_text(mapping),
-                reply_markup=edit_mapping_menu(mapping)
+                reply_markup=mapping_settings_menu(mapping)
             )
 
         # ── DELAY SETTINGS ────────────────────────────────────────────────────────
@@ -1326,7 +1336,7 @@ async def _handle_callback_query(client, callback_query):
             mapping = get_mapping(db, mapping_id)
             await callback_query.message.edit_text(
                 _format_mapping_text(mapping),
-                reply_markup=edit_mapping_menu(mapping)
+                reply_markup=mapping_settings_menu(mapping)
             )
 
         # ── FILTERS ────────────────────────────────────────────────────────────

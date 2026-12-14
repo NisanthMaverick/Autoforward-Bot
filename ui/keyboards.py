@@ -211,6 +211,7 @@ def edit_mapping_menu(mapping):
     src_count  = len(mapping.source_links)
     dst_count  = len(mapping.destination_links)
     is_ws = getattr(mapping, "route_type", "normal") == "webseries"
+    back_target = "webseries_config_menu" if is_ws else "normal_config_menu"
 
     rows = [
         [
@@ -218,12 +219,36 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton(f"📤 Sources ({src_count})", callback_data=f"map_src_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("🤖 Configure Bot", callback_data=f"map_acc_{mapping.id}"),
-            InlineKeyboardButton("🎛️ Filters", callback_data=f"map_filters_{mapping.id}")
+            InlineKeyboardButton("⚙️ Settings", callback_data=f"map_settings_{mapping.id}")
         ],
         [
-            InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}"),
-            InlineKeyboardButton("✍️ Caption Settings", callback_data=f"caption_settings_{mapping.id}")
+            InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}"),
+            InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("🟢 Forwarding: ON", callback_data=f"stop_live_{mapping.id}")
+            if mapping.is_active else
+            InlineKeyboardButton("🔴 Forwarding: OFF", callback_data=f"start_live_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("🔙 Back", callback_data=back_target)
+        ]
+    ]
+    return InlineKeyboardMarkup(rows)
+
+
+def mapping_settings_menu(mapping):
+    is_ws = getattr(mapping, "route_type", "normal") == "webseries"
+    fwd_tag_on = getattr(mapping.filters, "forward_tag", True) if mapping.filters else True
+
+    rows = [
+        [
+            InlineKeyboardButton("🤖 Configure Bot", callback_data=f"map_acc_{mapping.id}"),
+            InlineKeyboardButton(f"⏱️ Delay: {mapping.delay}s", callback_data=f"map_delay_{mapping.id}")
+        ],
+        [
+            InlineKeyboardButton("✍️ Caption Settings", callback_data=f"caption_settings_{mapping.id}"),
+            InlineKeyboardButton(f"🏷️ Forward Tag {_check(fwd_tag_on)}", callback_data=f"ws_toggle_tag_{mapping.id}")
         ],
     ]
 
@@ -244,7 +269,6 @@ def edit_mapping_menu(mapping):
             style_label = " + ".join(style_names.get(s, s) for s in h_styles)
         else:
             style_label = f"{len(h_styles)} styles"
-        fwd_tag_on = getattr(mapping.filters, "forward_tag", True) if mapping.filters else True
         q_list = getattr(mapping, "allowed_qualities", None) or []
         q_label = ", ".join(q_list) if q_list else "All"
         rows.extend([
@@ -262,28 +286,11 @@ def edit_mapping_menu(mapping):
             ],
             [
                 InlineKeyboardButton(f"🎨 Header Style: {style_label}", callback_data=f"ws_header_styles_{mapping.id}"),
-                InlineKeyboardButton(f"🏷️ Forward Tag {_check(fwd_tag_on)}", callback_data=f"ws_toggle_tag_{mapping.id}"),
-            ],
-            [
                 InlineKeyboardButton(f"🎭 End Sticker: {sticker_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
             ],
         ])
 
-    back_target = "webseries_config_menu" if is_ws else "normal_config_menu"
-    rows.extend([
-        [
-            InlineKeyboardButton("🧪 Test Connection", callback_data=f"test_map_{mapping.id}"),
-            InlineKeyboardButton("🗑️ Delete", callback_data=f"delete_map_{mapping.id}")
-        ],
-        [
-            InlineKeyboardButton("🟢 Forwarding: ON", callback_data=f"stop_live_{mapping.id}")
-            if mapping.is_active else
-            InlineKeyboardButton("🔴 Forwarding: OFF", callback_data=f"start_live_{mapping.id}")
-        ],
-        [
-            InlineKeyboardButton("🔙 Back", callback_data=back_target)
-        ]
-    ])
+    rows.append(_back(f"edit_map_{mapping.id}"))
     return InlineKeyboardMarkup(rows)
 
 # ─── SOURCE MULTI-SELECT ──────────────────────────────────────────────────────
@@ -316,7 +323,7 @@ def ws_header_styles_menu(mapping_id: int, selected_styles: list):
         buttons.append(row)
     if selected:
         buttons.append([InlineKeyboardButton("🗑️ Clear All (Plain Text)", callback_data=f"ws_hs_clear_{mapping_id}")])
-    buttons.append(_back(f"edit_map_{mapping_id}"))
+    buttons.append(_back(f"map_settings_{mapping_id}"))
     return InlineKeyboardMarkup(buttons)
 
 
@@ -334,7 +341,7 @@ def ws_qualities_menu(mapping_id: int, allowed_qualities: list):
         buttons.append(row)
     if selected:
         buttons.append([InlineKeyboardButton("🗑️ Allow All Qualities", callback_data=f"ws_q_clear_{mapping_id}")])
-    buttons.append(_back(f"edit_map_{mapping_id}"))
+    buttons.append(_back(f"map_settings_{mapping_id}"))
     return InlineKeyboardMarkup(buttons)
 
 
@@ -379,7 +386,7 @@ def select_account_menu(accounts, mapping_id: int, current_account_id=None):
         )])
     if not accounts:
         buttons.append([InlineKeyboardButton("⚠️ No bots added yet", callback_data="manage_accounts")])
-    buttons.append(_back(f"edit_map_{mapping_id}"))
+    buttons.append(_back(f"map_settings_{mapping_id}"))
     return InlineKeyboardMarkup(buttons)
 
 # ─── FILTERS MENU ─────────────────────────────────────────────────────────────
@@ -497,7 +504,7 @@ def delay_menu(mapping_id: int, current_delay: int):
             InlineKeyboardButton(f"{'✅ ' if current_delay==30 else ''}30s", callback_data=f"set_delay_30_{mapping_id}"),
             InlineKeyboardButton(f"{'✅ ' if current_delay==60 else ''}60s", callback_data=f"set_delay_60_{mapping_id}")
         ],
-        _back(f"edit_map_{mapping_id}")
+        _back(f"map_settings_{mapping_id}")
     ])
 
 
@@ -512,7 +519,7 @@ def caption_settings_menu(mapping_id: int, f):
             InlineKeyboardButton("📝 Custom Caption", callback_data=f"cs_custom_caption_{mapping_id}"),
             InlineKeyboardButton("✂️ Remove Words", callback_data=f"cs_remove_words_{mapping_id}")
         ],
-        _back(f"edit_map_{mapping_id}")
+        _back(f"map_settings_{mapping_id}")
     ])
 
 
