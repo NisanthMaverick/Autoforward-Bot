@@ -34,9 +34,20 @@ def admin_controls_menu():
         [InlineKeyboardButton("📊 Status", callback_data="bot_status"),
          InlineKeyboardButton("👥 Admin Access", callback_data="admin_access")],
         [InlineKeyboardButton("📈 Forward Dashboard", callback_data="forward_dashboard"),
-         InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")],
+         InlineKeyboardButton("📋 Log Channel", callback_data="admin_log_channel")],
+        [InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")],
         _back("main_menu")
     ])
+
+
+def log_channel_menu(has_log: bool):
+    buttons = [
+        [InlineKeyboardButton("➕ Set / Change Log Channel", callback_data="admin_set_log_channel")]
+    ]
+    if has_log:
+        buttons.append([InlineKeyboardButton("🗑️ Remove Log Channel", callback_data="admin_clear_log_channel")])
+    buttons.append(_back("admin_controls"))
+    return InlineKeyboardMarkup(buttons)
 
 def admin_access_menu():
     return InlineKeyboardMarkup([
@@ -223,6 +234,9 @@ def edit_mapping_menu(mapping):
         last_e = getattr(mapping, "last_episode", 0) or 0
         ep_label = f"S{last_s:02d}E{last_e:02d}" if last_e > 0 else "None (0)"
         sticker_label = "Set ✅" if mapping.end_emoji else "None"
+        batch_sz = getattr(mapping, "batch_size", 4) or 4
+        bold_on = getattr(mapping, "bold_header", True)
+        fwd_tag_on = getattr(mapping.filters, "forward_tag", True) if mapping.filters else True
         rows.extend([
             [
                 InlineKeyboardButton(f"🎬 Series: {s_name}", callback_data=f"ws_set_name_{mapping.id}"),
@@ -230,6 +244,14 @@ def edit_mapping_menu(mapping):
             ],
             [
                 InlineKeyboardButton(f"🔢 Last Ep: {ep_label}", callback_data=f"ws_set_ep_{mapping.id}"),
+                InlineKeyboardButton(f"📦 Weekly Eps: {batch_sz}", callback_data=f"ws_set_batch_{mapping.id}"),
+            ],
+            [
+                InlineKeyboardButton(f"📝 Header Format", callback_data=f"ws_set_header_{mapping.id}"),
+                InlineKeyboardButton(f"🅱️ Bold Header {_check(bold_on)}", callback_data=f"ws_toggle_bold_{mapping.id}"),
+            ],
+            [
+                InlineKeyboardButton(f"🏷️ Forward Tag {_check(fwd_tag_on)}", callback_data=f"ws_toggle_tag_{mapping.id}"),
                 InlineKeyboardButton(f"🎭 End Sticker: {sticker_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
             ],
         ])

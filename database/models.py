@@ -81,6 +81,8 @@ class Mapping(Base):
     last_episode = Column(Integer, default=0, nullable=False)
     batch_size = Column(Integer, default=4, nullable=False)
     end_emoji = Column(String, nullable=True)
+    header_template = Column(String, nullable=True)
+    bold_header = Column(Boolean, default=True, nullable=False)
 
     user = relationship("User", back_populates="mappings")
     account = relationship("Account", back_populates="mappings")
@@ -142,3 +144,11 @@ class Filter(Base):
     doc_types = Column(JSON, default=list, nullable=False)
 
     mapping = relationship("Mapping", back_populates="filters")
+
+
+class BotSetting(Base):
+    """Global bot settings (e.g. log_channel_id)"""
+    __tablename__ = 'bot_settings'
+
+    key = Column(String, primary_key=True)
+    value = Column(String, nullable=True)

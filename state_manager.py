@@ -21,6 +21,9 @@ STATE_WS_SERIES_NAME      = "ws_series_name"
 STATE_WS_SERIES_YEAR      = "ws_series_year"
 STATE_WS_LAST_EPISODE     = "ws_last_episode"
 STATE_WS_END_EMOJI        = "ws_end_emoji"
+STATE_WS_BATCH_SIZE       = "ws_batch_size"
+STATE_WS_HEADER_FORMAT    = "ws_header_format"
+STATE_SET_LOG_CHANNEL     = "set_log_channel"
 
 
 # In-memory store: { telegram_user_id: {"state": STATE_*, "data": {...}} }

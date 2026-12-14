@@ -30,7 +30,7 @@ from database.crud import (
     is_user_authorized, get_all_users,
     get_all_mappings, update_mapping_last_link,
     get_all_sources, get_all_destinations, update_source_last_link,
-    update_webseries_config,
+    update_webseries_config, get_setting, set_setting,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
@@ -43,10 +43,13 @@ from ui.keyboards import (
     confirm_delete_menu, welcome_keyboard,
     caption_settings_menu, remove_words_menu,
     admin_access_menu, contact_admin_keyboard, status_keyboard, admin_controls_menu,
+    log_channel_menu,
     forward_dashboard_menu, forward_dashboard_detail_menu,
     forward_live_sync_menu, forward_paused_sync_menu,
     forward_mismatch_menu,
 )
+from forwarder.webseries import DEFAULT_HEADER_TEMPLATE
+from forwarder.logger import send_log_message
 from forwarder.catchup import (
     parse_message_link,
     catchup_source_messages,
@@ -126,10 +129,16 @@ def _format_mapping_text(mapping) -> str:
         le = getattr(mapping, "last_episode", 0) or 0
         ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
         emoji_str = "Set ✅" if mapping.end_emoji else "None"
+        batch_sz = getattr(mapping, "batch_size", 4) or 4
+        bold_str = "ON" if getattr(mapping, "bold_header", True) else "OFF"
+        tag_str = "ON" if (mapping.filters and getattr(mapping.filters, "forward_tag", True)) else "OFF"
+        hdr_fmt = "Custom" if getattr(mapping, "header_template", None) else "Default"
         ws_block = (
             f"\n📺 **Webseries Settings:**\n"
             f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
-            f"   • **Last Episode:** `{ep_str}` | **End Sticker:** `{emoji_str}`\n"
+            f"   • **Last Episode:** `{ep_str}` | **Weekly Eps:** `{batch_sz}`\n"
+            f"   • **Header:** `{hdr_fmt}` | **Bold:** `{bold_str}`\n"
+            f"   • **Forward Tag:** `{tag_str}` | **End Sticker:** `{emoji_str}`\n"
         )
 
     return (
@@ -454,6 +463,47 @@ async def _handle_callback_query(client, callback_query):
                 "Please send the message you want to broadcast to **all users** in the database.\n"
                 "You can send text, formatting, links, photos, videos, or files. The bot will clone it exactly.\n\n"
                 "Send /cancel to go back."
+            )
+
+        elif data == "admin_log_channel":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can configure the Log Channel.", show_alert=True)
+                return
+            log_id = get_setting(db, "log_channel_id")
+            log_title = get_setting(db, "log_channel_title") or log_id
+            status_str = f"`{log_title}` (`{log_id}`)" if log_id else "Not Configured"
+            await callback_query.message.edit_text(
+                "📋 **Log Channel Configuration**\n\n"
+                f"📍 **Current Log Channel:** {status_str}\n\n"
+                "Any route changes, settings updates, or Webseries uploads will be logged to this channel.",
+                reply_markup=log_channel_menu(bool(log_id))
+            )
+
+        elif data == "admin_set_log_channel":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Unauthorized", show_alert=True)
+                return
+            sm.set_state(user_id, sm.STATE_SET_LOG_CHANNEL, {
+                "prompt_msg_id": callback_query.message.id
+            })
+            await callback_query.message.edit_text(
+                "📋 **Set Log Channel**\n\n"
+                "Forward any message from your **Log Channel** here, OR send its Channel ID (e.g. `-1001234567890`).\n"
+                "_(Make sure this Master Bot is an admin in the Log Channel!)_\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data == "admin_clear_log_channel":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Unauthorized", show_alert=True)
+                return
+            set_setting(db, "log_channel_id", None)
+            set_setting(db, "log_channel_title", None)
+            await callback_query.message.edit_text(
+                "🗑️ **Log Channel Removed**\n\n"
+                "📋 **Log Channel Configuration**\n\n"
+                "📍 **Current Log Channel:** Not Configured",
+                reply_markup=log_channel_menu(False)
             )
 
         elif data == "forward_dashboard":
@@ -953,6 +1003,59 @@ async def _handle_callback_query(client, callback_query):
                 "Send `none` to disable.\n\n"
                 "Send /cancel to go back."
             )
+
+        elif data.startswith("ws_set_batch_"):
+            mapping_id = int(data.split("_")[3])
+            sm.set_state(user_id, sm.STATE_WS_BATCH_SIZE, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "📦 **Set Weekly Episodes Count**\n\n"
+                "Send how many episodes are uploaded per quality each week (e.g. `4`).\n\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_set_header_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            cur_fmt = (mapping.header_template if mapping and mapping.header_template else DEFAULT_HEADER_TEMPLATE)
+            sm.set_state(user_id, sm.STATE_WS_HEADER_FORMAT, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            await callback_query.message.edit_text(
+                "📝 **Set Webseries Header Format**\n\n"
+                f"**Current Format:**\n`{cur_fmt}`\n\n"
+                "**Available Placeholders:**\n"
+                "`{series}`, `{year}`, `{year_part}`, `{season}`, `{ep_range}`, `{start_ep}`, `{end_ep}`, `{quality}`, `{langs}`, `{size}`\n\n"
+                "Send your custom format text, or send `default` to reset.\n"
+                "Send /cancel to go back."
+            )
+
+        elif data.startswith("ws_toggle_bold_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                new_val = not getattr(mapping, "bold_header", True)
+                mapping = update_webseries_config(db, mapping_id, bold_header=new_val)
+                await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Bold Header: `{'ON' if new_val else 'OFF'}`")
+                await callback_query.message.edit_text(
+                    _format_mapping_text(mapping),
+                    reply_markup=edit_mapping_menu(mapping)
+                )
+
+        elif data.startswith("ws_toggle_tag_"):
+            mapping_id = int(data.split("_")[3])
+            toggle_filter_field(db, mapping_id, "forward_tag")
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                tag_on = getattr(mapping.filters, "forward_tag", True)
+                await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Forward Tag: `{'ON' if tag_on else 'OFF'}`")
+                await callback_query.message.edit_text(
+                    _format_mapping_text(mapping),
+                    reply_markup=edit_mapping_menu(mapping)
+                )
 
         # ── MAPPING DETAIL ─────────────────────────────────────────────────────
         elif data.startswith("edit_map_"):
@@ -1454,6 +1557,7 @@ async def _handle_callback_query(client, callback_query):
             await start_mapping_client(mapping, account)
             update_mapping_status(db, mapping_id, True)
             mapping = get_mapping(db, mapping_id)
+            await send_log_message(client, f"🟢 **Route Started**\n• Route: `{mapping.name}` ({getattr(mapping, 'route_type', 'normal')})")
 
             await callback_query.message.edit_text(
                 _format_mapping_text(mapping),
@@ -1466,6 +1570,7 @@ async def _handle_callback_query(client, callback_query):
             stop_mapping_client(mapping_id)
             update_mapping_status(db, mapping_id, False)
             mapping = get_mapping(db, mapping_id)
+            await send_log_message(client, f"🔴 **Route Stopped**\n• Route: `{mapping.name}`")
             await callback_query.message.edit_text(
                 _format_mapping_text(mapping),
                 reply_markup=edit_mapping_menu(mapping)
@@ -1632,7 +1737,11 @@ async def handle_user_message(client, message):
                     )
                     return
 
-                elif state in (sm.STATE_WS_SERIES_NAME, sm.STATE_WS_SERIES_YEAR, sm.STATE_WS_LAST_EPISODE, sm.STATE_WS_END_EMOJI):
+                elif state in (
+                    sm.STATE_WS_SERIES_NAME, sm.STATE_WS_SERIES_YEAR,
+                    sm.STATE_WS_LAST_EPISODE, sm.STATE_WS_END_EMOJI,
+                    sm.STATE_WS_BATCH_SIZE, sm.STATE_WS_HEADER_FORMAT,
+                ):
                     mapping_id = state_data.get("mapping_id")
                     mapping = get_mapping(db, mapping_id)
                     if mapping:
@@ -1642,6 +1751,17 @@ async def handle_user_message(client, message):
                             reply_markup=edit_mapping_menu(mapping)
                         )
                         return
+
+                elif state == sm.STATE_SET_LOG_CHANNEL:
+                    log_id = get_setting(db, "log_channel_id")
+                    log_title = get_setting(db, "log_channel_title") or log_id
+                    status_str = f"`{log_title}` (`{log_id}`)" if log_id else "Not Configured"
+                    await _respond_or_edit(
+                        client, message.chat.id, message, state_data,
+                        f"❌ Cancelled.\n\n📋 **Log Channel Configuration**\n\n📍 **Current Log Channel:** {status_str}",
+                        reply_markup=log_channel_menu(bool(log_id))
+                    )
+                    return
 
                 elif state in (sm.STATE_ADMIN_ADD_AUTH, sm.STATE_ADMIN_REVOKE_AUTH):
                     users = get_all_users(db)
@@ -1828,6 +1948,7 @@ async def handle_user_message(client, message):
                 return
             mapping = update_webseries_config(db, mapping_id, series_name=val)
             sm.clear_state(user_id)
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Series Name: `{val}`")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 f"✅ Series Name updated to `{val}`!\n\n{_format_mapping_text(mapping)}",
@@ -1840,6 +1961,7 @@ async def handle_user_message(client, message):
             new_year = None if val.lower() in ("auto", "clear", "none") else val
             mapping = update_webseries_config(db, mapping_id, series_year=new_year)
             sm.clear_state(user_id)
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Year: `{new_year or 'Auto'}`")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 f"✅ Series Year updated to `{new_year or 'Auto'}`!\n\n{_format_mapping_text(mapping)}",
@@ -1866,6 +1988,7 @@ async def handle_user_message(client, message):
             mapping = update_webseries_config(db, mapping_id, last_season=ls, last_episode=le)
             sm.clear_state(user_id)
             ep_str = f"S{ls:02d}E{le:02d}" if le > 0 else "None (0)"
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Last Episode: `{ep_str}`")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 f"✅ Last Episode updated to `{ep_str}`!\n\n{_format_mapping_text(mapping)}",
@@ -1890,10 +2013,76 @@ async def handle_user_message(client, message):
                 return
             mapping = update_webseries_config(db, mapping_id, end_emoji=new_sticker)
             sm.clear_state(user_id)
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• End Sticker: `{label}`")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 f"✅ Completion Sticker updated to `{label}`!\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_BATCH_SIZE:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            if not val.isdigit() or int(val) < 1:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Please send a positive number (e.g. `4`). Send /cancel to go back."
+                )
+                return
+            bs = int(val)
+            mapping = update_webseries_config(db, mapping_id, batch_size=bs)
+            sm.clear_state(user_id)
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Weekly Episodes: `{bs}`")
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Weekly Episodes set to `{bs}`!\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_WS_HEADER_FORMAT:
+            mapping_id = state_data.get("mapping_id")
+            val = text.strip()
+            new_fmt = None if val.lower() in ("default", "reset") else val
+            mapping = update_webseries_config(db, mapping_id, header_template=new_fmt)
+            sm.clear_state(user_id)
+            await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Header Format: `{'Default' if not new_fmt else 'Custom'}`")
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ Header Format updated!\n\n{_format_mapping_text(mapping)}",
+                reply_markup=edit_mapping_menu(mapping)
+            )
+
+        elif state == sm.STATE_SET_LOG_CHANNEL:
+            if user_id != config.ADMIN_USER_ID:
+                sm.clear_state(user_id)
+                return
+            fwd_chat_id, fwd_title = _extract_forward_chat(message)
+            if fwd_chat_id:
+                log_chat_id = str(fwd_chat_id)
+                log_title = fwd_title or log_chat_id
+            elif text.strip().lstrip("-").isdigit():
+                log_chat_id = text.strip()
+                log_title = log_chat_id
+                try:
+                    chat_obj = await client.get_chat(int(log_chat_id))
+                    log_title = chat_obj.title or log_chat_id
+                except Exception:
+                    pass
+            else:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ Invalid channel. Forward a message from the Log Channel or send its numeric ID (e.g. `-1001234567890`).\n\nSend /cancel to go back."
+                )
+                return
+
+            set_setting(db, "log_channel_id", log_chat_id)
+            set_setting(db, "log_channel_title", log_title)
+            sm.clear_state(user_id)
+            await send_log_message(client, f"📋 **Log Channel Connected**\n• Channel: `{log_title}` (`{log_chat_id}`)")
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                f"✅ **Log Channel Updated!**\n\n📍 **Current Log Channel:** `{log_title}` (`{log_chat_id}`)",
+                reply_markup=log_channel_menu(True)
             )
 
         # ── ADD WHITELIST WORD(S) ──────────────────────────────────────────────
@@ -2194,6 +2383,7 @@ async def handle_user_message(client, message):
             update_source_last_link(db, source_id, new_link)
             sm.clear_state(user_id)
             source = get_source(db, source_id)
+            await send_log_message(client, f"🔗 **Last Source Link Updated**\n• Source: `{source.title or source.chat_id}`\n• Link: {new_link}")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
                 "✅ **Last Source Message Link Updated!**\n\n" + _format_forward_dashboard_detail(source),

@@ -1,7 +1,7 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.exc import IntegrityError
-from .models import Base, User, Account, Source, Destination, Mapping, MappingSource, MappingDestination, Filter
+from .models import Base, User, Account, Source, Destination, Mapping, MappingSource, MappingDestination, Filter, BotSetting
 from config import DATABASE_URL
 
 connect_args = {}
@@ -113,6 +113,12 @@ def init_db():
                 conn.commit()
             if 'end_emoji' not in m_columns:
                 conn.execute(text("ALTER TABLE mappings ADD COLUMN end_emoji VARCHAR"))
+                conn.commit()
+            if 'header_template' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN header_template VARCHAR"))
+                conn.commit()
+            if 'bold_header' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN bold_header BOOLEAN DEFAULT TRUE NOT NULL"))
                 conn.commit()
     except Exception as e:
         print(f"[Database] Auto-migration mappings webseries columns error: {e}")
@@ -280,6 +286,20 @@ def get_user_mappings(session, user_id: int, route_type: str = None):
     if route_type:
         q = q.filter(Mapping.route_type == route_type)
     return q.all()
+
+def get_setting(session, key: str) -> str | None:
+    row = session.query(BotSetting).filter(BotSetting.key == key).first()
+    return row.value if row else None
+
+def set_setting(session, key: str, value: str | None):
+    row = session.query(BotSetting).filter(BotSetting.key == key).first()
+    if row:
+        row.value = value
+    else:
+        row = BotSetting(key=key, value=value)
+        session.add(row)
+    session.commit()
+    return row
 
 def update_webseries_config(session, mapping_id: int, **kwargs):
     mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()

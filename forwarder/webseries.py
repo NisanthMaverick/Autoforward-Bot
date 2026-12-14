@@ -13,6 +13,12 @@ from database.crud import (
 _webseries_buffers: dict[int, list[dict]] = {}
 _webseries_timers: dict[int, asyncio.Task] = {}
 _webseries_clients: dict[int, object] = {}
+_webseries_locks: dict[int, asyncio.Lock] = {}
+
+DEFAULT_HEADER_TEMPLATE = (
+    "{series}{year_part} S{season} EP ({ep_range}) TRUE WEB-DL - {quality} - "
+    "AVC - UNTOUCHED - [{langs}] - (AAC 2.0) - {size} - ESub :"
+)
 
 _QUALITY_ORDER = {
     "240p": 1,
@@ -61,7 +67,7 @@ def parse_webseries_metadata(message, series_name: str = None) -> dict | None:
     if series_name:
         norm_series = _normalize_text(series_name)
         norm_combined = _normalize_text(combined)
-        if norm_series and norm_series not in norm_combined:
+        if norm_series and not re.search(rf"\b{re.escape(norm_series)}\b", norm_combined):
             return None
 
     # Season & Episode extraction
@@ -129,17 +135,18 @@ def format_total_size(total_bytes: int) -> str:
 
 def build_webseries_header(mapping, items: list[dict]) -> str:
     """
-    Build a formatted header matching:
-    Heart Beat (2026) S03 EP (77-80) TRUE WEB-DL - 480p - AVC - UNTOUCHED - [Tamil + Telugu + Malayalam] - (AAC 2.0) - 300MB - ESub :
+    Build a formatted header using mapping.header_template (or DEFAULT_HEADER_TEMPLATE).
+    Wraps in **bold** if mapping.bold_header is True.
     """
     series_name = mapping.series_name or mapping.name or "Webseries"
     year = mapping.series_year or next((it["meta"].get("year") for it in items if it["meta"].get("year")), None)
     year_part = f" ({year})" if year else ""
 
-    season = items[0]["meta"]["season"]
+    season_num = items[0]["meta"]["season"]
+    season_str = f"{season_num:02d}"
     start_ep = items[0]["meta"]["episode"]
     end_ep = items[-1]["meta"]["episode"]
-    ep_range = f"({start_ep}-{end_ep})" if start_ep != end_ep else f"({start_ep:02d})"
+    ep_range = f"{start_ep}-{end_ep}" if start_ep != end_ep else f"{start_ep:02d}"
 
     quality = items[0]["meta"]["quality"]
 
@@ -153,134 +160,179 @@ def build_webseries_header(mapping, items: list[dict]) -> str:
     total_bytes = sum(it["meta"].get("file_size", 0) for it in items)
     size_str = format_total_size(total_bytes)
 
-    return (
-        f"{series_name}{year_part} S{season:02d} EP {ep_range} "
-        f"TRUE WEB-DL - {quality} - AVC - UNTOUCHED - [{langs_str}] - "
-        f"(AAC 2.0) - {size_str} - ESub :"
-    )
+    template = getattr(mapping, "header_template", None) or DEFAULT_HEADER_TEMPLATE
+    try:
+        header = template.format(
+            series=series_name,
+            year=year or "",
+            year_part=year_part,
+            season=season_str,
+            ep_range=ep_range,
+            start_ep=f"{start_ep:02d}",
+            end_ep=f"{end_ep:02d}",
+            quality=quality,
+            langs=langs_str,
+            size=size_str,
+        )
+    except Exception:
+        header = DEFAULT_HEADER_TEMPLATE.format(
+            series=series_name,
+            year=year or "",
+            year_part=year_part,
+            season=season_str,
+            ep_range=ep_range,
+            start_ep=f"{start_ep:02d}",
+            end_ep=f"{end_ep:02d}",
+            quality=quality,
+            langs=langs_str,
+            size=size_str,
+        )
+
+    header = re.sub(r" +", " ", header).strip()
+    if getattr(mapping, "bold_header", True):
+        return f"**{header}**"
+    return header
 
 
 async def flush_webseries_buffer(mapping_id: int):
-    """Group buffered episodes by quality, sort ascending, send header + files + end emoji."""
+    """Group buffered episodes by quality, sort ascending, send header + files + end sticker sequentially."""
     from forwarder.message_handler import _process_message_content, _forward_message, _fix_chat_id
     from forwarder.catchup import build_message_link, get_message_signature
+    from forwarder.logger import send_log_message
     from clients_manager import _active_clients
 
-    items = _webseries_buffers.pop(mapping_id, [])
-    _webseries_timers.pop(mapping_id, None)
-    fallback_client = _webseries_clients.pop(mapping_id, None)
+    lock = _webseries_locks.setdefault(mapping_id, asyncio.Lock())
+    async with lock:
+        items = _webseries_buffers.pop(mapping_id, [])
+        _webseries_timers.pop(mapping_id, None)
+        fallback_client = _webseries_clients.pop(mapping_id, None)
 
-    if not items:
-        return
-
-    db_session = get_session()
-    try:
-        mapping = get_mapping(db_session, mapping_id)
-        if not mapping or not mapping.destination_links:
+        if not items:
             return
 
-        client = _active_clients.get(mapping_id) or fallback_client
-        if not client:
-            return
+        db_session = get_session()
+        try:
+            mapping = get_mapping(db_session, mapping_id)
+            if not mapping or not mapping.destination_links:
+                return
 
-        # Group by quality
-        by_quality: dict[str, list[dict]] = {}
-        for it in items:
-            q = it["meta"]["quality"]
-            by_quality.setdefault(q, []).append(it)
+            client = _active_clients.get(mapping_id) or fallback_client
+            if not client:
+                return
 
-        sorted_qualities = sorted(
-            by_quality.keys(),
-            key=lambda q: _QUALITY_ORDER.get(q.lower(), 99),
-        )
+            # Group by quality
+            by_quality: dict[str, list[dict]] = {}
+            for it in items:
+                q = it["meta"]["quality"]
+                by_quality.setdefault(q, []).append(it)
 
-        max_season = mapping.last_season or 0
-        max_episode = mapping.last_episode or 0
-        uploaded_any = False
-
-        for q in sorted_qualities:
-            q_items = by_quality[q]
-            q_items.sort(key=lambda it: (it["meta"]["season"], it["meta"]["episode"]))
-
-            header_text = build_webseries_header(mapping, q_items)
-
-            # 1. Send Header Message to all destinations
-            for dest_link in mapping.destination_links:
-                dest_id = _fix_chat_id(dest_link.destination.chat_id)
-                try:
-                    await client.send_message(chat_id=dest_id, text=header_text)
-                    await asyncio.sleep(0.3)
-                except Exception as e:
-                    print(f"[Webseries] Mapping {mapping_id} -> Header error to {dest_id}: {e}")
-
-            # 2. Upload each episode file line by line in ascending order
-            for it in q_items:
-                message = it["message"]
-                meta = it["meta"]
-
-                content_info = _process_message_content(message, mapping.filters)
-                new_caption = content_info["new_caption"]
-                new_text = content_info["new_text"]
-                should_copy = content_info["should_copy"]
-
-                if mapping.delay > 0:
-                    await asyncio.sleep(mapping.delay)
-
-                msg_sig = get_message_signature(message)
-                msg_link = build_message_link(message)
-                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                forwarded_any = False
-
-                for dest_link in mapping.destination_links:
-                    dest = dest_link.destination
-                    dest_id = _fix_chat_id(dest.chat_id)
-                    use_tag = getattr(mapping.filters, "forward_tag", True)
-                    if should_copy:
-                        use_tag = False
-                    try:
-                        await _forward_message(
-                            client,
-                            message,
-                            dest_id,
-                            use_forward_tag=use_tag,
-                            new_caption=new_caption,
-                            new_text=new_text,
-                        )
-                        record_destination_forwarded(db_session, dest.id, file_sig=msg_sig)
-                        forwarded_any = True
-                        await asyncio.sleep(0.3)
-                    except Exception as e:
-                        print(f"[Webseries] Mapping {mapping_id} -> File error to {dest_id}: {e}")
-
-                if forwarded_any:
-                    uploaded_any = True
-                    record_forward_success(db_session, mapping.id, msg_link, now_str)
-                    if (meta["season"], meta["episode"]) > (max_season, max_episode):
-                        max_season = meta["season"]
-                        max_episode = meta["episode"]
-
-        # 3. Send configured completion sticker & update last episode
-        if uploaded_any:
-            if mapping.end_emoji:
-                for dest_link in mapping.destination_links:
-                    dest_id = _fix_chat_id(dest_link.destination.chat_id)
-                    try:
-                        await client.send_sticker(chat_id=dest_id, sticker=mapping.end_emoji)
-                        await asyncio.sleep(0.2)
-                    except Exception as e:
-                        print(f"[Webseries] Mapping {mapping_id} -> Sticker error to {dest_id}: {e}")
-
-            update_webseries_config(
-                db_session,
-                mapping.id,
-                last_season=max_season,
-                last_episode=max_episode,
+            sorted_qualities = sorted(
+                by_quality.keys(),
+                key=lambda q: _QUALITY_ORDER.get(q.lower(), 99),
             )
 
-    except Exception as e:
-        print(f"[Webseries] Flush error for mapping {mapping_id}: {e}")
-    finally:
-        db_session.close()
+            max_season = mapping.last_season or 0
+            max_episode = mapping.last_episode or 0
+            uploaded_any = False
+            uploaded_count = 0
+            batch_limit = getattr(mapping, "batch_size", 4) or 4
+
+            for q in sorted_qualities:
+                q_all = by_quality[q]
+                q_all.sort(key=lambda it: (it["meta"]["season"], it["meta"]["episode"]))
+
+                # Chunk by batch_limit if multiple batches accumulated
+                chunks = [q_all[i:i + batch_limit] for i in range(0, len(q_all), batch_limit)]
+
+                for q_items in chunks:
+                    header_text = build_webseries_header(mapping, q_items)
+
+                    # 1. Send Header Message to all destinations
+                    for dest_link in mapping.destination_links:
+                        dest_id = _fix_chat_id(dest_link.destination.chat_id)
+                        try:
+                            await client.send_message(chat_id=dest_id, text=header_text)
+                            await asyncio.sleep(0.5)
+                        except Exception as e:
+                            print(f"[Webseries] Mapping {mapping_id} -> Header error to {dest_id}: {e}")
+
+                    # 2. Upload EVERY file of this quality in ascending order before moving to next quality
+                    for it in q_items:
+                        message = it["message"]
+                        meta = it["meta"]
+
+                        content_info = _process_message_content(message, mapping.filters)
+                        new_caption = content_info["new_caption"]
+                        new_text = content_info["new_text"]
+                        should_copy = content_info["should_copy"]
+
+                        if mapping.delay > 0:
+                            await asyncio.sleep(mapping.delay)
+
+                        msg_sig = get_message_signature(message)
+                        msg_link = build_message_link(message)
+                        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        forwarded_any = False
+
+                        for dest_link in mapping.destination_links:
+                            dest = dest_link.destination
+                            dest_id = _fix_chat_id(dest.chat_id)
+                            use_tag = getattr(mapping.filters, "forward_tag", True)
+                            if should_copy:
+                                use_tag = False
+                            try:
+                                await _forward_message(
+                                    client,
+                                    message,
+                                    dest_id,
+                                    use_forward_tag=use_tag,
+                                    new_caption=new_caption,
+                                    new_text=new_text,
+                                )
+                                record_destination_forwarded(db_session, dest.id, file_sig=msg_sig)
+                                forwarded_any = True
+                                await asyncio.sleep(0.5)
+                            except Exception as e:
+                                print(f"[Webseries] Mapping {mapping_id} -> File error to {dest_id}: {e}")
+
+                        if forwarded_any:
+                            uploaded_any = True
+                            uploaded_count += 1
+                            record_forward_success(db_session, mapping.id, msg_link, now_str)
+                            if (meta["season"], meta["episode"]) > (max_season, max_episode):
+                                max_season = meta["season"]
+                                max_episode = meta["episode"]
+
+            # 3. Send configured completion sticker & update last episode
+            if uploaded_any:
+                if mapping.end_emoji:
+                    for dest_link in mapping.destination_links:
+                        dest_id = _fix_chat_id(dest_link.destination.chat_id)
+                        try:
+                            await client.send_sticker(chat_id=dest_id, sticker=mapping.end_emoji)
+                            await asyncio.sleep(0.3)
+                        except Exception as e:
+                            print(f"[Webseries] Mapping {mapping_id} -> Sticker error to {dest_id}: {e}")
+
+                update_webseries_config(
+                    db_session,
+                    mapping.id,
+                    last_season=max_season,
+                    last_episode=max_episode,
+                )
+                await send_log_message(
+                    client,
+                    f"📺 **Webseries Batch Uploaded**\n\n"
+                    f"• **Series:** `{mapping.series_name or mapping.name}`\n"
+                    f"• **Qualities:** `{', '.join(sorted_qualities)}`\n"
+                    f"• **Files Uploaded:** `{uploaded_count}`\n"
+                    f"• **Updated Last Episode:** `S{max_season:02d}E{max_episode:02d}`",
+                )
+
+        except Exception as e:
+            print(f"[Webseries] Flush error for mapping {mapping_id}: {e}")
+        finally:
+            db_session.close()
 
 
 async def enqueue_webseries_message(client, message, mapping):
