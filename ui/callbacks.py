@@ -27,6 +27,7 @@ from database.crud import (
     toggle_filter_field, update_whitelist, update_blacklist,
     toggle_doc_type, get_filter, update_remove_words,
     is_user_authorized, get_all_users,
+    get_all_mappings, update_mapping_last_link,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
@@ -38,7 +39,9 @@ from ui.keyboards import (
     confirm_delete_menu, welcome_keyboard,
     caption_settings_menu, remove_words_menu,
     admin_access_menu, contact_admin_keyboard, status_keyboard, admin_controls_menu,
+    forward_dashboard_menu, forward_dashboard_detail_menu,
 )
+from forwarder.catchup import parse_message_link, catchup_mapping_messages
 
 
 
@@ -113,6 +116,59 @@ def _format_mapping_text(mapping) -> str:
         f"⏱️ **Delay:** `{delay_text}`\n"
         f"✍️ **Caption Settings:** {cap_settings_summary}\n\n"
         f"✨ _New messages from sources will be forwarded to destinations after the specified delay._"
+    )
+
+
+def _format_forward_dashboard_text(mappings) -> str:
+    if not mappings:
+        return (
+            "📈 **FORWARD DASHBOARD**\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n\n"
+            "_No forwarding routes configured yet._"
+        )
+
+    total_files = sum((m.forwarded_count or 0) for m in mappings)
+    lines = [
+        "📈 **FORWARD DASHBOARD**",
+        "━━━━━━━━━━━━━━━━━━━━━━",
+        f"📦 **Total Files Forwarded:** `{total_files}`",
+        f"🔄 **Total Routes:** `{len(mappings)}`\n",
+    ]
+    for m in mappings:
+        status = "🟢" if m.is_active else "🔴"
+        src_names = [sl.source.title or str(sl.source.chat_id) for sl in m.source_links] or ["None"]
+        dst_names = [dl.destination.title or str(dl.destination.chat_id) for dl in m.destination_links] or ["None"]
+        src_str = ", ".join(src_names[:2]) + (f" (+{len(src_names)-2})" if len(src_names) > 2 else "")
+        dst_str = ", ".join(dst_names[:2]) + (f" (+{len(dst_names)-2})" if len(dst_names) > 2 else "")
+        count = m.forwarded_count or 0
+        link_str = m.last_forwarded_link if m.last_forwarded_link else "⚠️ Empty (Not Set)"
+        lines.append(
+            f"{status} **{m.name}**\n"
+            f"   • **Route:** `{src_str}` ➡️ `{dst_str}`\n"
+            f"   • **Files Forwarded:** `{count}`\n"
+            f"   • **Last Link:** {link_str}"
+        )
+    lines.append("\n💡 _Select a route below to update its Last Link or forward missed messages._")
+    return "\n".join(lines)
+
+
+def _format_forward_dashboard_detail(mapping) -> str:
+    status = "🟢 ACTIVE" if mapping.is_active else "🔴 INACTIVE"
+    src_names = [sl.source.title or str(sl.source.chat_id) for sl in mapping.source_links] or ["Not configured"]
+    dst_names = [dl.destination.title or str(dl.destination.chat_id) for dl in mapping.destination_links] or ["Not configured"]
+    count = mapping.forwarded_count or 0
+    link_str = mapping.last_forwarded_link if mapping.last_forwarded_link else "⚠️ Empty (Not Set)"
+    last_at = mapping.last_forwarded_at or "Never"
+    return (
+        f"📊 **ROUTE FORWARD DETAILS**\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"📌 **Route:** `{mapping.name}` ({status})\n"
+        f"📥 **Sources:** `{', '.join(src_names)}`\n"
+        f"📤 **Destinations:** `{', '.join(dst_names)}`\n"
+        f"📦 **Files Forwarded:** `{count}`\n"
+        f"🕒 **Last Forwarded At:** `{last_at}`\n"
+        f"🔗 **Last Forwarded Link:**\n{link_str}\n\n"
+        f"💡 _You can update the Last Link anytime or trigger catch-up forwarding for missed messages._"
     )
 
 
@@ -354,6 +410,90 @@ async def _handle_callback_query(client, callback_query):
                 "Please send the message you want to broadcast to **all users** in the database.\n"
                 "You can send text, formatting, links, photos, videos, or files. The bot will clone it exactly.\n\n"
                 "Send /cancel to go back."
+            )
+
+        elif data == "forward_dashboard":
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can access the Forward Dashboard.", show_alert=True)
+                return
+            mappings = get_all_mappings(db)
+            await callback_query.message.edit_text(
+                _format_forward_dashboard_text(mappings),
+                reply_markup=forward_dashboard_menu(mappings),
+                disable_web_page_preview=True,
+            )
+
+        elif data.startswith("fwd_dash_map_"):
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can access this.", show_alert=True)
+                return
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            if not mapping:
+                await callback_query.answer("Route not found.", show_alert=True)
+                return
+            await callback_query.message.edit_text(
+                _format_forward_dashboard_detail(mapping),
+                reply_markup=forward_dashboard_detail_menu(mapping.id),
+                disable_web_page_preview=True,
+            )
+
+        elif data.startswith("fwd_set_link_"):
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can update this.", show_alert=True)
+                return
+            mapping_id = int(data.split("_")[3])
+            mapping = get_mapping(db, mapping_id)
+            if not mapping:
+                await callback_query.answer("Route not found.", show_alert=True)
+                return
+            sm.set_state(user_id, sm.STATE_SET_LAST_LINK, {
+                "mapping_id": mapping_id,
+                "prompt_msg_id": callback_query.message.id,
+            })
+            current = mapping.last_forwarded_link or "Empty"
+            await callback_query.message.edit_text(
+                f"🔗 **Set / Update Last Forwarded Link**\n\n"
+                f"📌 **Route:** `{mapping.name}`\n"
+                f"📍 **Current Link:** `{current}`\n\n"
+                f"Send the **Telegram message link** of the last forwarded file from the Source channel "
+                f"(e.g. `https://t.me/c/1234567890/100` or `https://t.me/channel/100`), "
+                f"or **forward that message** directly here.\n\n"
+                f"Send /cancel to go back.",
+                disable_web_page_preview=True,
+            )
+
+        elif data.startswith("fwd_catchup_"):
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can trigger catch-up.", show_alert=True)
+                return
+            mapping_id = int(data.split("_")[2])
+            mapping = get_mapping(db, mapping_id)
+            if not mapping:
+                await callback_query.answer("Route not found.", show_alert=True)
+                return
+            if not mapping.last_forwarded_link:
+                await callback_query.answer("⚠️ Last message link is empty! Please set it first.", show_alert=True)
+                return
+            await callback_query.answer("⏳ Checking for missed messages...", show_alert=False)
+            await callback_query.message.edit_text(
+                f"⏳ **Checking & Forwarding Missed Messages...**\n\n"
+                f"📌 **Route:** `{mapping.name}`\n"
+                f"🔗 **Starting after:** {mapping.last_forwarded_link}\n\n"
+                f"_Please wait..._",
+                disable_web_page_preview=True,
+            )
+            res = await catchup_mapping_messages(mapping_id, app_client=client, is_startup=False)
+            db.expire_all()
+            mapping = get_mapping(db, mapping_id)
+            if res.get("status") == "ok":
+                status_banner = f"✅ **Catch-up Finished:** `{res['forwarded']}` new message(s) forwarded!\n\n"
+            else:
+                status_banner = f"⚠️ **Catch-up Note:** {res.get('error', 'Unknown error')}\n\n"
+            await callback_query.message.edit_text(
+                status_banner + _format_forward_dashboard_detail(mapping),
+                reply_markup=forward_dashboard_detail_menu(mapping.id),
+                disable_web_page_preview=True,
             )
 
 
@@ -1303,6 +1443,17 @@ async def handle_user_message(client, message):
                         reply_markup=admin_controls_menu()
                     )
                     return
+
+                elif state == sm.STATE_SET_LAST_LINK:
+                    mapping_id = state_data.get("mapping_id")
+                    mapping = get_mapping(db, mapping_id)
+                    if mapping:
+                        await _respond_or_edit(
+                            client, message.chat.id, message, state_data,
+                            "❌ Cancelled.\n\n" + _format_forward_dashboard_detail(mapping),
+                            reply_markup=forward_dashboard_detail_menu(mapping.id)
+                        )
+                        return
         except Exception as e:
             print(f"[Cancel Command Error] state={state} error={e}")
         finally:
@@ -1693,6 +1844,48 @@ async def handle_user_message(client, message):
                 await message.delete()
             except Exception:
                 pass
+            return
+
+        # ─── SET LAST FORWARDED LINK ──────────────────────────────────────────────
+        elif state == sm.STATE_SET_LAST_LINK:
+            if user_id != config.ADMIN_USER_ID:
+                sm.clear_state(user_id)
+                return
+
+            mapping_id = state_data.get("mapping_id")
+            new_link = None
+
+            # Option A: Admin forwarded a message from the source channel
+            fwd_chat = getattr(message, "forward_from_chat", None)
+            fwd_msg_id = getattr(message, "forward_from_message_id", None)
+            if fwd_chat and fwd_msg_id:
+                if getattr(fwd_chat, "username", None):
+                    new_link = f"https://t.me/{fwd_chat.username}/{fwd_msg_id}"
+                elif str(fwd_chat.id).startswith("-100"):
+                    new_link = f"https://t.me/c/{str(fwd_chat.id)[4:]}/{fwd_msg_id}"
+            elif text:
+                chat_ref, msg_id = parse_message_link(text)
+                if chat_ref is not None and msg_id is not None:
+                    new_link = text.strip()
+
+            if not new_link:
+                await _respond_or_edit(
+                    client, message.chat.id, message, state_data,
+                    "⚠️ **Invalid Message Link**\n\n"
+                    "Please send a valid Telegram message link (e.g. `https://t.me/c/1234567890/100` or `https://t.me/channel/100`) "
+                    "or forward a message from the source channel.\n\n"
+                    "Send /cancel to go back."
+                )
+                return
+
+            update_mapping_last_link(db, mapping_id, new_link)
+            sm.clear_state(user_id)
+            mapping = get_mapping(db, mapping_id)
+            await _respond_or_edit(
+                client, message.chat.id, message, state_data,
+                "✅ **Last Forwarded Link Updated!**\n\n" + _format_forward_dashboard_detail(mapping),
+                reply_markup=forward_dashboard_detail_menu(mapping.id),
+            )
             return
 
 

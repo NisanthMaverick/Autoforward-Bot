@@ -33,7 +33,8 @@ def admin_controls_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("📊 Status", callback_data="bot_status"),
          InlineKeyboardButton("👥 Admin Access", callback_data="admin_access")],
-        [InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")],
+        [InlineKeyboardButton("📈 Forward Dashboard", callback_data="forward_dashboard"),
+         InlineKeyboardButton("📢 Broadcast", callback_data="broadcast_message")],
         _back("main_menu")
     ])
 
@@ -54,6 +55,30 @@ def contact_admin_keyboard():
 def status_keyboard():
     return InlineKeyboardMarkup([
         _back("admin_controls")
+    ])
+
+
+def forward_dashboard_menu(mappings):
+    buttons = []
+    for m in mappings:
+        status_icon = "🟢" if m.is_active else "🔴"
+        count = m.forwarded_count or 0
+        buttons.append([
+            InlineKeyboardButton(
+                f"{status_icon} {m.name} ({count} forwarded)",
+                callback_data=f"fwd_dash_map_{m.id}"
+            )
+        ])
+    buttons.append([InlineKeyboardButton("🔄 Refresh", callback_data="forward_dashboard")])
+    buttons.append(_back("admin_controls"))
+    return InlineKeyboardMarkup(buttons)
+
+
+def forward_dashboard_detail_menu(mapping_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔗 Set / Update Last Link", callback_data=f"fwd_set_link_{mapping_id}")],
+        [InlineKeyboardButton("▶️ Forward Missed Now", callback_data=f"fwd_catchup_{mapping_id}")],
+        _back("forward_dashboard")
     ])
 
 

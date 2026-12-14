@@ -16,6 +16,7 @@ STATE_ADD_REMOVE_WORD     = "add_remove_word"
 STATE_ADMIN_ADD_AUTH      = "admin_add_auth"
 STATE_ADMIN_REVOKE_AUTH   = "admin_revoke_auth"
 STATE_ADMIN_BROADCAST     = "admin_broadcast"
+STATE_SET_LAST_LINK       = "set_last_link"
 
 
 # In-memory store: { telegram_user_id: {"state": STATE_*, "data": {...}} }

@@ -66,6 +66,9 @@ class Mapping(Base):
     is_active = Column(Boolean, default=False, nullable=False)
     log_channel_id = Column(BigInteger, nullable=True)
     delay = Column(Integer, default=0, nullable=False)
+    forwarded_count = Column(Integer, default=0, nullable=False)
+    last_forwarded_link = Column(String, nullable=True)
+    last_forwarded_at = Column(String, nullable=True)
 
     user = relationship("User", back_populates="mappings")
     account = relationship("Account", back_populates="mappings")

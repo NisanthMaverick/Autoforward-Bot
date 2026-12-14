@@ -1,7 +1,9 @@
 import asyncio
 import re
-from database.crud import get_session, get_active_mappings_for_source
+from datetime import datetime
+from database.crud import get_session, get_active_mappings_for_source, record_forward_success
 from forwarder.filters import passes_filters
+from forwarder.catchup import build_message_link
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -155,6 +157,7 @@ async def handle_new_message(client, message, mapping_id: int):
                 print(f"[Forwarder] Mapping {mapping_id} -> Delaying for {mapping.delay}s...")
                 await asyncio.sleep(mapping.delay)
 
+            forwarded_any = False
             for dest_link in mapping.destination_links:
                 dest = dest_link.destination
                 dest_id = _fix_chat_id(dest.chat_id)
@@ -173,9 +176,15 @@ async def handle_new_message(client, message, mapping_id: int):
                         new_caption=new_caption,
                         new_text=new_text
                     )
+                    forwarded_any = True
                     await asyncio.sleep(0.3)
                 except Exception as e:
                     print(f"[Forwarder] Mapping {mapping_id} -> Error to {dest_id}: {e}")
+
+            if forwarded_any:
+                msg_link = build_message_link(message)
+                now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                record_forward_success(db_session, mapping.id, msg_link, now_str)
 
     finally:
         db_session.close()

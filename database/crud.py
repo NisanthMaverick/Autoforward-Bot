@@ -47,6 +47,25 @@ def init_db():
     except Exception as e:
         print(f"[Database] Auto-migration filters 'block_series' error: {e}")
 
+    # Auto-migration: check forward dashboard columns in mappings
+    try:
+        m_columns = [c['name'] for c in inspector.get_columns('mappings')]
+        with engine.connect() as conn:
+            if 'forwarded_count' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN forwarded_count INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+                print("[Database] Auto-migration: added column 'forwarded_count' to mappings table.")
+            if 'last_forwarded_link' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN last_forwarded_link VARCHAR"))
+                conn.commit()
+                print("[Database] Auto-migration: added column 'last_forwarded_link' to mappings table.")
+            if 'last_forwarded_at' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN last_forwarded_at VARCHAR"))
+                conn.commit()
+                print("[Database] Auto-migration: added column 'last_forwarded_at' to mappings table.")
+    except Exception as e:
+        print(f"[Database] Auto-migration mappings dashboard columns error: {e}")
+
 def get_session():
     return SessionLocal()
 
@@ -207,6 +226,26 @@ def get_mapping(session, mapping_id: int) -> Mapping:
 
 def get_user_mappings(session, user_id: int):
     return session.query(Mapping).filter(Mapping.user_id == user_id).all()
+
+def get_all_mappings(session):
+    return session.query(Mapping).order_by(Mapping.id).all()
+
+def record_forward_success(session, mapping_id: int, message_link: str = None, timestamp_str: str = None):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        mapping.forwarded_count = (mapping.forwarded_count or 0) + 1
+        if message_link:
+            mapping.last_forwarded_link = message_link
+        if timestamp_str:
+            mapping.last_forwarded_at = timestamp_str
+        session.commit()
+
+def update_mapping_last_link(session, mapping_id: int, link: str | None):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        mapping.last_forwarded_link = link
+        session.commit()
+    return mapping
 
 def update_mapping_status(session, mapping_id: int, is_active: bool):
     mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
