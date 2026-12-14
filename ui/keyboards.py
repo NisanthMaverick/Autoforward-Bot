@@ -167,13 +167,27 @@ def account_item_menu(account_id):
 
 # ─── MAPPINGS LIST ────────────────────────────────────────────────────────────
 
+def route_config_type_menu():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🎬 Normal Config", callback_data="normal_config_menu"),
+            InlineKeyboardButton("📺 Webseries Config", callback_data="webseries_config_menu"),
+        ],
+        _back("main_menu"),
+    ])
+
+def webseries_config_menu():
+    return InlineKeyboardMarkup([
+        _back("manage_mappings"),
+    ])
+
 def manage_mappings_menu(mappings):
     buttons = []
     for m in mappings:
         status = "🟢" if m.is_active else "🔴"
         buttons.append([InlineKeyboardButton(f"{status} {m.name}", callback_data=f"edit_map_{m.id}")])
     buttons.append([InlineKeyboardButton("➕ Create New Route Config", callback_data="create_mapping")])
-    buttons.append(_back("main_menu"))
+    buttons.append(_back("manage_mappings"))
     return InlineKeyboardMarkup(buttons)
 
 # ─── MAPPING DETAIL ───────────────────────────────────────────────────────────
@@ -205,7 +219,7 @@ def edit_mapping_menu(mapping):
             InlineKeyboardButton("🔴 Forwarding: OFF", callback_data=f"start_live_{mapping.id}")
         ],
         [
-            InlineKeyboardButton("🔙 Back", callback_data="manage_mappings")
+            InlineKeyboardButton("🔙 Back", callback_data="normal_config_menu")
         ]
     ])
 

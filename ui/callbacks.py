@@ -36,6 +36,7 @@ from ui.keyboards import (
     manage_destinations_menu, dest_item_menu,
     manage_accounts_menu, account_item_menu,
     manage_mappings_menu, edit_mapping_menu,
+    route_config_type_menu, webseries_config_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
@@ -830,7 +831,6 @@ async def _handle_callback_query(client, callback_query):
         # ── MAPPINGS LIST ──────────────────────────────────────────────────────
         elif data == "manage_mappings":
             sm.clear_state(user_id)
-            mappings = get_user_mappings(db, db_user.id)
             sources  = get_user_sources(db, db_user.id)
             dests    = get_user_destinations(db, db_user.id)
 
@@ -845,9 +845,29 @@ async def _handle_callback_query(client, callback_query):
                 return
 
             await callback_query.message.edit_text(
-                f"**Route Configurations** — {len(mappings)} created\n\n"
+                "🔄 **Route Configurations**\n\n"
+                "Choose a configuration mode below:\n\n"
+                "• **🎬 Normal Config** — Standard channel-to-channel forwarding routes.\n"
+                "• **📺 Webseries Config** — Dedicated webseries forwarding configuration.",
+                reply_markup=route_config_type_menu()
+            )
+
+        elif data == "normal_config_menu":
+            sm.clear_state(user_id)
+            mappings = get_user_mappings(db, db_user.id)
+            await callback_query.message.edit_text(
+                f"🎬 **Normal Config — Route Configurations** ({len(mappings)} created)\n\n"
                 "Each route links sources to destinations with its own forwarding bot and filters.",
                 reply_markup=manage_mappings_menu(mappings)
+            )
+
+        elif data == "webseries_config_menu":
+            sm.clear_state(user_id)
+            await callback_query.message.edit_text(
+                "📺 **Webseries Config**\n\n"
+                "Webseries forwarding configuration will be set up here.\n\n"
+                "🚧 _Ready for configuration — tell me your Webseries rules anytime!_",
+                reply_markup=webseries_config_menu()
             )
 
         elif data == "create_mapping":
