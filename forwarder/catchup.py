@@ -66,6 +66,52 @@ def parse_message_link(link: str) -> tuple[int | str | None, int | None]:
     """
     if not link:
         return None, None
+
+
+def get_message_signature(message) -> str | None:
+    """
+    Build a consistent signature for a Telegram message (file_unique_id, file_name|size, or text)
+    so we can compare if a Source message and a Target message are the same file/content.
+    """
+    if not message:
+        return None
+    for attr in ("document", "video", "audio", "animation", "voice", "sticker", "video_note"):
+        media_obj = getattr(message, attr, None)
+        if media_obj:
+            uid = getattr(media_obj, "file_unique_id", None)
+            if uid:
+                return f"uid:{uid}"
+            fname = getattr(media_obj, "file_name", None) or attr
+            fsize = getattr(media_obj, "file_size", 0) or 0
+            return f"media:{fname}|{fsize}"
+    photo = getattr(message, "photo", None)
+    if photo:
+        largest = photo[-1] if isinstance(photo, list) else photo
+        uid = getattr(largest, "file_unique_id", None)
+        if uid:
+            return f"uid:{uid}"
+    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if content:
+        return f"text:{content[:120]}"
+    return None
+
+
+def get_message_label(message) -> str:
+    """Return a short human-readable label (file name or text preview) for a message."""
+    if not message:
+        return "Unknown/Deleted"
+    for attr in ("document", "video", "audio", "animation"):
+        media_obj = getattr(message, attr, None)
+        if media_obj and getattr(media_obj, "file_name", None):
+            return media_obj.file_name
+    if getattr(message, "photo", None):
+        return "Photo"
+    if getattr(message, "voice", None):
+        return "Voice Message"
+    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if content:
+        return (content[:40] + "...") if len(content) > 40 else content
+    return f"Message #{getattr(message, 'id', '?')}"
     clean = link.strip().split("?")[0].rstrip("/")
 
     m_priv = re.match(
@@ -85,6 +131,52 @@ def parse_message_link(link: str) -> tuple[int | str | None, int | None]:
         return m_pub.group(1), int(m_pub.group(2))
 
     return None, None
+
+
+def get_message_signature(message) -> str | None:
+    """
+    Build a consistent signature for a Telegram message (file_unique_id, file_name|size, or text)
+    so we can compare if a Source message and a Target message are the same file/content.
+    """
+    if not message:
+        return None
+    for attr in ("document", "video", "audio", "animation", "voice", "sticker", "video_note"):
+        media_obj = getattr(message, attr, None)
+        if media_obj:
+            uid = getattr(media_obj, "file_unique_id", None)
+            if uid:
+                return f"uid:{uid}"
+            fname = getattr(media_obj, "file_name", None) or attr
+            fsize = getattr(media_obj, "file_size", 0) or 0
+            return f"media:{fname}|{fsize}"
+    photo = getattr(message, "photo", None)
+    if photo:
+        largest = photo[-1] if isinstance(photo, list) else photo
+        uid = getattr(largest, "file_unique_id", None)
+        if uid:
+            return f"uid:{uid}"
+    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if content:
+        return f"text:{content[:120]}"
+    return None
+
+
+def get_message_label(message) -> str:
+    """Return a short human-readable label (file name or text preview) for a message."""
+    if not message:
+        return "Unknown/Deleted"
+    for attr in ("document", "video", "audio", "animation"):
+        media_obj = getattr(message, attr, None)
+        if media_obj and getattr(media_obj, "file_name", None):
+            return media_obj.file_name
+    if getattr(message, "photo", None):
+        return "Photo"
+    if getattr(message, "voice", None):
+        return "Voice Message"
+    content = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
+    if content:
+        return (content[:40] + "...") if len(content) > 40 else content
+    return f"Message #{getattr(message, 'id', '?')}"
 
 
 async def _create_temp_client(account, session_prefix: str) -> Client:
@@ -236,11 +328,127 @@ async def check_source_sync_status(source_id: int) -> dict:
         db_session.close()
 
 
+async def verify_source_target_match(source_id: int) -> dict:
+    """
+    Compare the Source channel's message at source.last_processed_link with the Target channel(s)'
+    last message. Returns {'matched': True} if they match, or {'matched': False, ...} if mismatched.
+    """
+    from clients_manager import _active_clients
+
+    db_session = get_session()
+    temp_clients_by_acc: dict[int, Client] = {}
+    try:
+        source = get_source(db_session, source_id)
+        if not source or not source.last_processed_link:
+            return {"matched": True}
+
+        chat_ref, last_msg_id = parse_message_link(source.last_processed_link)
+        if chat_ref is None or last_msg_id is None:
+            return {"matched": True}
+
+        mappings = [
+            sl.mapping for sl in source.mapping_links
+            if sl.mapping and sl.mapping.is_active and sl.mapping.account and sl.mapping.destination_links
+        ]
+        if not mappings:
+            mappings = [
+                sl.mapping for sl in source.mapping_links
+                if sl.mapping and sl.mapping.account and sl.mapping.destination_links
+            ]
+        if not mappings:
+            return {"matched": True}
+
+        async def _get_cli(m):
+            if m.id in _active_clients:
+                return _active_clients[m.id]
+            if m.account_id in temp_clients_by_acc:
+                return temp_clients_by_acc[m.account_id]
+            cli = await _create_temp_client(m.account, f"ver_src_{source.id}")
+            temp_clients_by_acc[m.account_id] = cli
+            return cli
+
+        reader_m = next((m for m in mappings if m.id in _active_clients), mappings[0])
+        reader_cli = await _get_cli(reader_m)
+        src_chat = await reader_cli.get_chat(chat_ref)
+        src_msg = await reader_cli.get_messages(src_chat.id, message_ids=last_msg_id)
+
+        if not src_msg or getattr(src_msg, "empty", False):
+            return {
+                "matched": False,
+                "source_title": source.title or str(source.chat_id),
+                "dest_title": "N/A",
+                "src_label": f"Message #{last_msg_id} (Not found / deleted)",
+                "dst_label": "N/A",
+            }
+
+        src_sig = get_message_signature(src_msg)
+        src_label = get_message_label(src_msg)
+
+        for m in mappings:
+            cli = await _get_cli(m)
+            for dl in m.destination_links:
+                dest = dl.destination
+                if not dest:
+                    continue
+                d_title = dest.title or str(dest.chat_id)
+
+                if not m.account.is_bot:
+                    dst_last = None
+                    try:
+                        async for dm in cli.get_chat_history(dest.chat_id, limit=1):
+                            dst_last = dm
+                            break
+                    except Exception as e:
+                        print(f"[Verify] get_chat_history failed for dest {dest.chat_id}: {e}")
+                        continue
+
+                    if not dst_last:
+                        continue
+
+                    fwd_orig_id = getattr(dst_last, "forward_from_message_id", None)
+                    dst_sig = get_message_signature(dst_last)
+                    if fwd_orig_id == src_msg.id:
+                        continue
+                    if src_sig and dst_sig and src_sig == dst_sig:
+                        continue
+
+                    return {
+                        "matched": False,
+                        "source_title": source.title or str(source.chat_id),
+                        "dest_title": d_title,
+                        "src_label": src_label,
+                        "dst_label": get_message_label(dst_last),
+                    }
+                else:
+                    # Bots cannot call get_chat_history; compare against stored last_file_sig if recorded
+                    if dest.last_file_sig and src_sig and dest.last_file_sig != src_sig:
+                        return {
+                            "matched": False,
+                            "source_title": source.title or str(source.chat_id),
+                            "dest_title": d_title,
+                            "src_label": src_label,
+                            "dst_label": "Different file last forwarded to this target",
+                        }
+
+        return {"matched": True}
+    except Exception as e:
+        print(f"[Verify] Error verifying source-target match for {source_id}: {e}")
+        return {"matched": True}
+    finally:
+        for cli in temp_clients_by_acc.values():
+            try:
+                await cli.stop()
+            except Exception:
+                pass
+        db_session.close()
+
+
 async def catchup_source_messages(
     source_id: int,
     app_client=None,
     is_startup: bool = False,
     on_progress=None,
+    skip_target_check: bool = False,
 ) -> dict:
     """
     Identify and forward any messages sent in a Source channel after source.last_processed_link.
@@ -267,6 +475,23 @@ async def catchup_source_messages(
 
         if not source.last_processed_link:
             return {"status": "empty_link", "processed": 0, "forwarded": 0, "error": "Last message link is empty."}
+
+        if not skip_target_check:
+            match_res = await verify_source_target_match(source_id)
+            if not match_res.get("matched", True):
+                return {
+                    "status": "target_mismatch",
+                    "processed": 0,
+                    "forwarded": 0,
+                    "source_title": match_res.get("source_title", src_title),
+                    "dest_title": match_res.get("dest_title", "Target"),
+                    "src_label": match_res.get("src_label", ""),
+                    "dst_label": match_res.get("dst_label", ""),
+                    "error": (
+                        f"Source last message ({match_res.get('src_label')}) does not match "
+                        f"Target ({match_res.get('dest_title')}) last message ({match_res.get('dst_label')})."
+                    ),
+                }
 
         chat_ref, last_msg_id = parse_message_link(source.last_processed_link)
         if chat_ref is None or last_msg_id is None:
@@ -414,7 +639,9 @@ async def catchup_source_messages(
                             new_caption=new_caption,
                             new_text=new_text,
                         )
-                        record_destination_forwarded(db_session, dest.id)
+                        record_destination_forwarded(
+                            db_session, dest.id, file_sig=get_message_signature(message)
+                        )
                         job["forwarded"] += 1
                         job["target_counts"][dest_name] = job["target_counts"].get(dest_name, 0) + 1
                         forwarded_any = True
@@ -572,6 +799,29 @@ async def startup_check_and_schedule(source_id: int, app_client):
         return
 
     if st == "missing":
+        match_res = await verify_source_target_match(source_id)
+        if not match_res.get("matched", True):
+            try:
+                await app_client.send_message(
+                    chat_id=config.ADMIN_USER_ID,
+                    text=(
+                        f"⚠️ **Source & Target Last Message Mismatch!**\n\n"
+                        f"📡 **Source:** `{src_title}`\n"
+                        f"   • Last Link File: `{match_res.get('src_label')}`\n"
+                        f"📤 **Target:** `{match_res.get('dest_title')}`\n"
+                        f"   • Target Last File: `{match_res.get('dst_label')}`\n\n"
+                        f"Please update the **Last Source Message Link** to sync properly before forwarding."
+                    ),
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+                        [InlineKeyboardButton("▶️ Force Sync Anyway", callback_data=f"fwd_force_catchup_src_{source_id}")],
+                        [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                    ]),
+                )
+            except Exception as e:
+                print(f"[StartupCheck] Failed mismatch notify for {source_id}: {e}")
+            return
+
         missing_count = status_info.get("missing_count", 0)
         last_id = status_info.get("last_msg_id")
         top_id = status_info.get("top_id")

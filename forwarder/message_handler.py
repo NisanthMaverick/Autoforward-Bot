@@ -9,7 +9,7 @@ from database.crud import (
     record_destination_forwarded,
 )
 from forwarder.filters import passes_filters
-from forwarder.catchup import build_message_link
+from forwarder.catchup import build_message_link, get_message_signature
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -169,6 +169,7 @@ async def handle_new_message(client, message, mapping_id: int):
                 await asyncio.sleep(mapping.delay)
 
             forwarded_any = False
+            msg_sig = get_message_signature(message)
             for dest_link in mapping.destination_links:
                 dest = dest_link.destination
                 dest_id = _fix_chat_id(dest.chat_id)
@@ -187,7 +188,7 @@ async def handle_new_message(client, message, mapping_id: int):
                         new_caption=new_caption,
                         new_text=new_text
                     )
-                    record_destination_forwarded(db_session, dest.id)
+                    record_destination_forwarded(db_session, dest.id, file_sig=msg_sig)
                     forwarded_any = True
                     await asyncio.sleep(0.3)
                 except Exception as e:

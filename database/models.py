@@ -54,6 +54,7 @@ class Destination(Base):
     chat_id = Column(BigInteger, nullable=False)
     title = Column(String, nullable=True)
     forwarded_count = Column(Integer, default=0, nullable=False)
+    last_file_sig = Column(String, nullable=True)
 
     user = relationship("User", back_populates="destinations")
     mapping_links = relationship("MappingDestination", back_populates="destination", cascade="all, delete-orphan")

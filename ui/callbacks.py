@@ -43,6 +43,7 @@ from ui.keyboards import (
     admin_access_menu, contact_admin_keyboard, status_keyboard, admin_controls_menu,
     forward_dashboard_menu, forward_dashboard_detail_menu,
     forward_live_sync_menu, forward_paused_sync_menu,
+    forward_mismatch_menu,
 )
 from forwarder.catchup import (
     parse_message_link,
@@ -492,11 +493,12 @@ async def _handle_callback_query(client, callback_query):
                 disable_web_page_preview=True,
             )
 
-        elif data.startswith("fwd_catchup_src_"):
+        elif data.startswith(("fwd_catchup_src_", "fwd_force_catchup_src_")):
             if user_id != config.ADMIN_USER_ID:
                 await callback_query.answer("Only the admin can trigger catch-up.", show_alert=True)
                 return
-            source_id = int(data.split("_")[3])
+            is_force = data.startswith("fwd_force_catchup_src_")
+            source_id = int(data.split("_")[4 if is_force else 3])
             source = get_source(db, source_id)
             if not source:
                 await callback_query.answer("Source channel not found.", show_alert=True)
@@ -546,12 +548,28 @@ async def _handle_callback_query(client, callback_query):
                         pass
 
                 res = await catchup_source_messages(
-                    source_id, app_client=client, is_startup=False, on_progress=_on_prog
+                    source_id,
+                    app_client=client,
+                    is_startup=False,
+                    on_progress=_on_prog,
+                    skip_target_check=is_force,
                 )
                 db2 = get_session()
                 try:
                     fresh_src = get_source(db2, source_id)
-                    if res.get("status") == "paused":
+                    if res.get("status") == "target_mismatch":
+                        await status_msg.edit_text(
+                            f"⚠️ **Source & Target Last Message Mismatch!**\n\n"
+                            f"📡 **Source:** `{res.get('source_title')}`\n"
+                            f"   • Last Link File: `{res.get('src_label')}`\n"
+                            f"📤 **Target:** `{res.get('dest_title')}`\n"
+                            f"   • Target Last File: `{res.get('dst_label')}`\n\n"
+                            f"Please update the **Last Source Message Link** to sync properly, or click **Force Sync Anyway**.",
+                            reply_markup=forward_mismatch_menu(source_id),
+                            disable_web_page_preview=True,
+                        )
+                        return
+                    elif res.get("status") == "paused":
                         banner = (
                             f"⏸️ **Sync Paused!**\n"
                             f"• **Processed:** `{res.get('processed', 0)}` | "

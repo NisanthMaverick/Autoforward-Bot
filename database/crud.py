@@ -83,6 +83,9 @@ def init_db():
             if 'forwarded_count' not in d_columns:
                 conn.execute(text("ALTER TABLE destinations ADD COLUMN forwarded_count INTEGER DEFAULT 0 NOT NULL"))
                 conn.commit()
+            if 'last_file_sig' not in d_columns:
+                conn.execute(text("ALTER TABLE destinations ADD COLUMN last_file_sig VARCHAR"))
+                conn.commit()
     except Exception as e:
         print(f"[Database] Auto-migration sources/destinations dashboard columns error: {e}")
 
@@ -268,10 +271,12 @@ def record_source_processed(session, chat_id: int, message_link: str = None, tim
     if sources:
         session.commit()
 
-def record_destination_forwarded(session, dest_id: int):
+def record_destination_forwarded(session, dest_id: int, file_sig: str = None):
     dest = session.query(Destination).filter(Destination.id == dest_id).first()
     if dest:
         dest.forwarded_count = (dest.forwarded_count or 0) + 1
+        if file_sig:
+            dest.last_file_sig = file_sig
         session.commit()
 
 def update_source_last_link(session, source_id: int, link: str | None):

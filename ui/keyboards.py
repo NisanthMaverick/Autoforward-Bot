@@ -97,6 +97,14 @@ def forward_paused_sync_menu(source_id: int):
     ])
 
 
+def forward_mismatch_menu(source_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+        [InlineKeyboardButton("▶️ Force Sync Anyway", callback_data=f"fwd_force_catchup_src_{source_id}")],
+        _back(f"fwd_dash_src_{source_id}")
+    ])
+
+
 # ─── SOURCES ──────────────────────────────────────────────────────────────────
 
 def manage_sources_menu(sources):
