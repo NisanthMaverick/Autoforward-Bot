@@ -79,7 +79,21 @@ def forward_dashboard_detail_menu(source_id: int):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🔗 Set / Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
         [InlineKeyboardButton("▶️ Forward Old / Missed Files", callback_data=f"fwd_catchup_src_{source_id}")],
+        [InlineKeyboardButton("🔄 Refresh", callback_data=f"fwd_dash_src_{source_id}")],
         _back("forward_dashboard")
+    ])
+
+
+def forward_live_sync_menu(source_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⏸️ Pause Sync", callback_data=f"fwd_pause_src_{source_id}")]
+    ])
+
+
+def forward_paused_sync_menu(source_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("▶️ Resume Sync", callback_data=f"fwd_catchup_src_{source_id}")],
+        _back(f"fwd_dash_src_{source_id}")
     ])
 
 

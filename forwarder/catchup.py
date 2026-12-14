@@ -1,5 +1,6 @@
 import asyncio
 import re
+import time
 from datetime import datetime
 from pyrogram import Client
 import config
@@ -11,6 +12,29 @@ from database.crud import (
     record_destination_forwarded,
 )
 from forwarder.filters import passes_filters
+
+# In-memory live catch-up job state: { source_id: dict }
+_catchup_jobs: dict[int, dict] = {}
+# Pending 2-minute auto-forward tasks: { source_id: asyncio.Task }
+_pending_auto_timers: dict[int, asyncio.Task] = {}
+
+
+def get_catchup_job(source_id: int) -> dict | None:
+    return _catchup_jobs.get(source_id)
+
+
+def request_pause_catchup(source_id: int) -> bool:
+    job = _catchup_jobs.get(source_id)
+    if job and job.get("status") == "running":
+        job["pause_requested"] = True
+        return True
+    return False
+
+
+def cancel_auto_timer(source_id: int):
+    task = _pending_auto_timers.pop(source_id, None)
+    if task and not task.done():
+        task.cancel()
 
 
 def build_message_link(message) -> str | None:
@@ -38,7 +62,6 @@ def parse_message_link(link: str) -> tuple[int | str | None, int | None]:
     Supports:
       - https://t.me/c/1234567890/456  -> (-1001234567890, 456)
       - https://t.me/channel_name/456 -> ("channel_name", 456)
-      - Optional query strings (?single, ?comment=...) and topic/thread IDs
     Returns (None, None) if invalid.
     """
     if not link:
@@ -64,127 +87,86 @@ def parse_message_link(link: str) -> tuple[int | str | None, int | None]:
     return None, None
 
 
-async def _forward_source_batch(
-    client,
-    msgs,
-    source_chat_id: int,
-    mappings: list,
-    db_session,
-) -> tuple[int, int, str | None]:
+async def _create_temp_client(account, session_prefix: str) -> Client:
+    session_name = f"{session_prefix}_{account.id}_{int(time.time() * 1000)}"
+    if account.is_bot:
+        cli = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            bot_token=account.session_string,
+            in_memory=True,
+        )
+    else:
+        cli = Client(
+            session_name,
+            api_id=config.API_ID,
+            api_hash=config.API_HASH,
+            session_string=account.session_string,
+            in_memory=True,
+        )
+    await cli.start()
+    return cli
+
+
+async def _find_latest_message_id(client, source_chat_id: int, is_bot: bool, start_after_id: int) -> tuple[int, list]:
     """
-    Process a batch of source messages through all target mappings (same logic as live forward).
-    Updates Source.last_processed_link for every processed message, and increments
-    Destination.forwarded_count for each target that receives a file.
-    Returns (processed_count, forwarded_count, latest_source_link).
+    Find the latest existing message ID after start_after_id and collect all valid messages.
+    Works for both Userbots and Bots.
+    Returns (top_id, list_of_valid_messages).
     """
-    from forwarder.message_handler import _process_message_content, _forward_message, _fix_chat_id
-    from clients_manager import _active_clients
+    batch_size = 100
+    collected = []
 
-    valid_msgs = [
-        m for m in msgs
-        if m is not None and not getattr(m, "empty", False) and not getattr(m, "service", False)
-    ]
-    valid_msgs.sort(key=lambda m: m.id)
+    if not is_bot:
+        top_id = None
+        try:
+            async for m in client.get_chat_history(source_chat_id, limit=1):
+                top_id = m.id
+                break
+        except Exception as e:
+            print(f"[Catchup] get_chat_history failed: {e}")
 
-    processed = 0
-    forwarded = 0
-    latest_link = None
+        if top_id is not None:
+            if top_id <= start_after_id:
+                return top_id, []
+            for cur in range(start_after_id + 1, top_id + 1, batch_size):
+                batch_ids = list(range(cur, min(cur + batch_size, top_id + 1)))
+                msgs = await client.get_messages(source_chat_id, message_ids=batch_ids)
+                if not isinstance(msgs, list):
+                    msgs = [msgs]
+                valid = [
+                    m for m in msgs
+                    if m is not None and not getattr(m, "empty", False) and not getattr(m, "service", False)
+                ]
+                collected.extend(valid)
+            collected.sort(key=lambda m: m.id)
+            return top_id, collected
 
-    for message in valid_msgs:
-        msg_link = build_message_link(message)
-        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-        for mapping in mappings:
-            if not passes_filters(message, mapping.filters):
-                continue
-
-            content_info = _process_message_content(message, mapping.filters)
-            new_caption = content_info["new_caption"]
-            new_text = content_info["new_text"]
-            should_copy = content_info["should_copy"]
-
-            if mapping.delay > 0:
-                await asyncio.sleep(mapping.delay)
-            else:
-                await asyncio.sleep(0.5)
-
-            # Use the mapping's own active client if running, otherwise the catchup client
-            send_client = _active_clients.get(mapping.id) or client
-
-            forwarded_any = False
-            for dest_link in mapping.destination_links:
-                dest = dest_link.destination
-                dest_id = _fix_chat_id(dest.chat_id)
-                use_tag = getattr(mapping.filters, "forward_tag", True)
-                if should_copy:
-                    use_tag = False
-                try:
-                    await _forward_message(
-                        send_client,
-                        message,
-                        dest_id,
-                        use_forward_tag=use_tag,
-                        new_caption=new_caption,
-                        new_text=new_text,
-                    )
-                    record_destination_forwarded(db_session, dest.id)
-                    forwarded += 1
-                    forwarded_any = True
-                    await asyncio.sleep(0.3)
-                except Exception as e:
-                    print(f"[Catchup] Mapping {mapping.id} -> Error to {dest_id}: {e}")
-
-            if forwarded_any:
-                record_forward_success(db_session, mapping.id, msg_link, now_str)
-
-        record_source_processed(db_session, source_chat_id, msg_link, now_str)
-        processed += 1
-        if msg_link:
-            latest_link = msg_link
-
-    return processed, forwarded, latest_link
-
-
-async def _probe_and_forward(
-    client,
-    source_chat_id: int,
-    start_id: int,
-    mappings: list,
-    db_session,
-    batch_size: int = 100,
-) -> tuple[int, int, str | None]:
-    """Probe message IDs forward in batches until an empty batch is reached."""
-    total_processed = 0
-    total_forwarded = 0
-    latest_link = None
-    cur = start_id
+    # Bot mode (or userbot fallback): probe forward in batches of 100
+    cur = start_after_id + 1
+    top_id = start_after_id
     while True:
         batch_ids = list(range(cur, cur + batch_size))
         msgs = await client.get_messages(source_chat_id, message_ids=batch_ids)
         if not isinstance(msgs, list):
             msgs = [msgs]
-        if not any(m is not None and not getattr(m, "empty", False) for m in msgs):
+        existing = [m for m in msgs if m is not None and not getattr(m, "empty", False)]
+        if not existing:
             break
-        p_cnt, f_cnt, new_link = await _forward_source_batch(
-            client, msgs, source_chat_id, mappings, db_session
-        )
-        total_processed += p_cnt
-        total_forwarded += f_cnt
-        if new_link:
-            latest_link = new_link
+        top_id = max(top_id, max(m.id for m in existing))
+        valid = [m for m in existing if not getattr(m, "service", False)]
+        collected.extend(valid)
         cur += batch_size
-    return total_processed, total_forwarded, latest_link
+
+    collected.sort(key=lambda m: m.id)
+    return top_id, collected
 
 
-async def catchup_source_messages(
-    source_id: int,
-    app_client=None,
-    is_startup: bool = False,
-) -> dict:
+async def check_source_sync_status(source_id: int) -> dict:
     """
-    Identify and forward any messages sent in a Source channel after source.last_processed_link.
-    Applies all active routes (or all configured routes on manual run) linked to this Source.
-    If last_processed_link is empty and is_startup=True, notifies config.ADMIN_USER_ID.
+    Check if a Source channel has missed messages compared to source.last_processed_link.
+    Returns dict with status: 'up_to_date' | 'missing' | 'empty_link' | 'invalid_link' | 'no_mapping' | 'error'.
     """
     from clients_manager import _active_clients
 
@@ -193,40 +175,101 @@ async def catchup_source_messages(
     try:
         source = get_source(db_session, source_id)
         if not source:
+            return {"status": "error", "error": "Source not found."}
+
+        src_title = source.title or str(source.chat_id)
+        if not source.last_processed_link:
+            return {"status": "empty_link", "source_title": src_title}
+
+        chat_ref, last_msg_id = parse_message_link(source.last_processed_link)
+        if chat_ref is None or last_msg_id is None:
+            return {"status": "invalid_link", "source_title": src_title, "link": source.last_processed_link}
+
+        mappings = [
+            sl.mapping for sl in source.mapping_links
+            if sl.mapping and sl.mapping.is_active and sl.mapping.account and sl.mapping.destination_links
+        ]
+        if not mappings:
+            return {"status": "no_mapping", "source_title": src_title}
+
+        client = None
+        account = mappings[0].account
+        for m in mappings:
+            if m.id in _active_clients:
+                client = _active_clients[m.id]
+                account = m.account
+                break
+
+        if not client:
+            temp_client = await _create_temp_client(account, f"chk_src_{source.id}")
+            client = temp_client
+
+        source_chat = await client.get_chat(chat_ref)
+        top_id, missing_msgs = await _find_latest_message_id(
+            client, source_chat.id, account.is_bot, last_msg_id
+        )
+
+        if not missing_msgs or top_id <= last_msg_id:
+            return {
+                "status": "up_to_date",
+                "source_title": src_title,
+                "last_msg_id": last_msg_id,
+                "top_id": top_id,
+                "missing_count": 0,
+            }
+
+        return {
+            "status": "missing",
+            "source_title": src_title,
+            "last_msg_id": last_msg_id,
+            "top_id": top_id,
+            "missing_count": len(missing_msgs),
+        }
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+    finally:
+        if temp_client:
+            try:
+                await temp_client.stop()
+            except Exception:
+                pass
+        db_session.close()
+
+
+async def catchup_source_messages(
+    source_id: int,
+    app_client=None,
+    is_startup: bool = False,
+    on_progress=None,
+) -> dict:
+    """
+    Identify and forward any messages sent in a Source channel after source.last_processed_link.
+    Supports live progress updates (on_progress) and pausing via request_pause_catchup(source_id).
+    Forwards to ALL active target routes/destinations matching filters just like live forwarding.
+    """
+    from forwarder.message_handler import _process_message_content, _forward_message, _fix_chat_id
+    from clients_manager import _active_clients
+
+    # Cancel any pending 2-minute startup timer for this source
+    cancel_auto_timer(source_id)
+
+    if _catchup_jobs.get(source_id, {}).get("status") == "running":
+        return {"status": "already_running", "processed": 0, "forwarded": 0, "error": "Sync already running."}
+
+    db_session = get_session()
+    temp_clients_by_acc: dict[int, Client] = {}
+    try:
+        source = get_source(db_session, source_id)
+        if not source:
             return {"status": "not_found", "processed": 0, "forwarded": 0, "error": "Source not found."}
 
         src_title = source.title or str(source.chat_id)
 
         if not source.last_processed_link:
-            if is_startup and app_client and config.ADMIN_USER_ID != 0:
-                try:
-                    await app_client.send_message(
-                        chat_id=config.ADMIN_USER_ID,
-                        text=(
-                            f"⚠️ **Warning: Last Message Link is Empty**\n\n"
-                            f"Source channel **{src_title}** has no Last Processed Message Link configured.\n"
-                            f"Please open **Admin Controls → Forward Dashboard** to set the last message link "
-                            f"so missed messages during downtime can be forwarded automatically."
-                        ),
-                    )
-                except Exception as e:
-                    print(f"[Catchup] Failed to notify admin about empty link for source {source.id}: {e}")
             return {"status": "empty_link", "processed": 0, "forwarded": 0, "error": "Last message link is empty."}
 
         chat_ref, last_msg_id = parse_message_link(source.last_processed_link)
         if chat_ref is None or last_msg_id is None:
-            if is_startup and app_client and config.ADMIN_USER_ID != 0:
-                try:
-                    await app_client.send_message(
-                        chat_id=config.ADMIN_USER_ID,
-                        text=(
-                            f"⚠️ **Invalid Last Message Link**\n\n"
-                            f"Source channel **{src_title}** has an invalid link:\n`{source.last_processed_link}`\n"
-                            f"Please update it in **Admin Controls → Forward Dashboard**."
-                        ),
-                    )
-                except Exception as e:
-                    print(f"[Catchup] Failed to notify admin about invalid link for source {source.id}: {e}")
             return {"status": "invalid_link", "processed": 0, "forwarded": 0, "error": "Invalid last message link format."}
 
         mappings = [
@@ -246,124 +289,371 @@ async def catchup_source_messages(
                 "error": "No route with an assigned bot and destination is linked to this source.",
             }
 
-        # Reuse an active client if available, otherwise start a temporary client
-        client = None
-        account = mappings[0].account
+        # Ensure we have a client for every mapping's account
+        async def _get_client_for_mapping(m):
+            if m.id in _active_clients:
+                return _active_clients[m.id]
+            if m.account_id in temp_clients_by_acc:
+                return temp_clients_by_acc[m.account_id]
+            cli = await _create_temp_client(m.account, f"catchup_src_{source.id}")
+            temp_clients_by_acc[m.account_id] = cli
+            for dl in m.destination_links:
+                try:
+                    await cli.get_chat(dl.destination.chat_id)
+                except Exception:
+                    pass
+            return cli
+
+        reader_mapping = mappings[0]
         for m in mappings:
             if m.id in _active_clients:
-                client = _active_clients[m.id]
-                account = m.account
+                reader_mapping = m
                 break
 
-        if not client:
-            session_name = f"catchup_src_{source.id}_{account.id}"
-            if account.is_bot:
-                temp_client = Client(
-                    session_name,
-                    api_id=config.API_ID,
-                    api_hash=config.API_HASH,
-                    bot_token=account.session_string,
-                    in_memory=True,
-                )
-            else:
-                temp_client = Client(
-                    session_name,
-                    api_id=config.API_ID,
-                    api_hash=config.API_HASH,
-                    session_string=account.session_string,
-                    in_memory=True,
-                )
-            await temp_client.start()
-            client = temp_client
-
-            for m in mappings:
-                for dl in m.destination_links:
-                    try:
-                        await client.get_chat(dl.destination.chat_id)
-                    except Exception:
-                        pass
-
+        reader_client = await _get_client_for_mapping(reader_mapping)
         try:
-            source_chat = await client.get_chat(chat_ref)
+            source_chat = await reader_client.get_chat(chat_ref)
         except Exception as e:
             return {"status": "error", "processed": 0, "forwarded": 0, "error": f"Could not access source chat: {e}"}
 
-        total_processed = 0
-        total_forwarded = 0
-        latest_link = source.last_processed_link
-        batch_size = 100
+        top_id, missing_msgs = await _find_latest_message_id(
+            reader_client, source_chat.id, reader_mapping.account.is_bot, last_msg_id
+        )
 
-        if not account.is_bot:
-            top_id = None
+        # Count unique target channels across all mappings
+        unique_dests = {}
+        for m in mappings:
+            for dl in m.destination_links:
+                d = dl.destination
+                if d:
+                    unique_dests[d.id] = d.title or str(d.chat_id)
+
+        job = {
+            "source_id": source.id,
+            "source_title": src_title,
+            "status": "running",
+            "pause_requested": False,
+            "total": len(missing_msgs),
+            "processed": 0,
+            "remaining": len(missing_msgs),
+            "forwarded": 0,
+            "target_channels_count": len(unique_dests),
+            "target_counts": {name: 0 for name in unique_dests.values()},
+            "current_link": source.last_processed_link,
+        }
+        _catchup_jobs[source_id] = job
+
+        if not missing_msgs:
+            job["status"] = "completed"
+            return {
+                "status": "ok",
+                "processed": 0,
+                "forwarded": 0,
+                "last_link": source.last_processed_link,
+                "target_counts": job["target_counts"],
+            }
+
+        last_ui_update = 0.0
+        if on_progress:
             try:
-                async for m in client.get_chat_history(source_chat.id, limit=1):
-                    top_id = m.id
-                    break
-            except Exception as e:
-                print(f"[Catchup] get_chat_history failed for source {source.id}: {e}")
+                await on_progress(dict(job))
+                last_ui_update = time.monotonic()
+            except Exception:
+                pass
 
-            if top_id is not None:
-                if top_id <= last_msg_id:
-                    return {"status": "ok", "processed": 0, "forwarded": 0, "last_link": latest_link}
+        for message in missing_msgs:
+            if job["pause_requested"]:
+                job["status"] = "paused"
+                if on_progress:
+                    try:
+                        await on_progress(dict(job))
+                    except Exception:
+                        pass
+                return {
+                    "status": "paused",
+                    "processed": job["processed"],
+                    "remaining": job["remaining"],
+                    "forwarded": job["forwarded"],
+                    "last_link": job["current_link"],
+                    "target_counts": job["target_counts"],
+                }
 
-                for cur in range(last_msg_id + 1, top_id + 1, batch_size):
-                    batch_ids = list(range(cur, min(cur + batch_size, top_id + 1)))
-                    msgs = await client.get_messages(source_chat.id, message_ids=batch_ids)
-                    if not isinstance(msgs, list):
-                        msgs = [msgs]
-                    p_cnt, f_cnt, new_link = await _forward_source_batch(
-                        client, msgs, source.chat_id, mappings, db_session
-                    )
-                    total_processed += p_cnt
-                    total_forwarded += f_cnt
-                    if new_link:
-                        latest_link = new_link
-            else:
-                p_cnt, f_cnt, new_link = await _probe_and_forward(
-                    client, source_chat.id, last_msg_id + 1, mappings, db_session, batch_size
-                )
-                total_processed += p_cnt
-                total_forwarded += f_cnt
-                if new_link:
-                    latest_link = new_link
-        else:
-            p_cnt, f_cnt, new_link = await _probe_and_forward(
-                client, source_chat.id, last_msg_id + 1, mappings, db_session, batch_size
-            )
-            total_processed += p_cnt
-            total_forwarded += f_cnt
-            if new_link:
-                latest_link = new_link
+            msg_link = build_message_link(message)
+            now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-        if is_startup and total_processed > 0 and app_client and config.ADMIN_USER_ID != 0:
-            try:
-                await app_client.send_message(
-                    chat_id=config.ADMIN_USER_ID,
-                    text=(
-                        f"✅ **Auto-Catchup Complete**\n\n"
-                        f"📡 **Source:** `{src_title}`\n"
-                        f"• **Messages Processed:** `{total_processed}`\n"
-                        f"• **Files Forwarded:** `{total_forwarded}`\n"
-                        f"• **Updated Last Link:** {latest_link}"
-                    ),
-                )
-            except Exception as e:
-                print(f"[Catchup] Failed to notify admin after startup catchup for source {source.id}: {e}")
+            for mapping in mappings:
+                if not passes_filters(message, mapping.filters):
+                    continue
 
+                content_info = _process_message_content(message, mapping.filters)
+                new_caption = content_info["new_caption"]
+                new_text = content_info["new_text"]
+                should_copy = content_info["should_copy"]
+
+                if mapping.delay > 0:
+                    await asyncio.sleep(mapping.delay)
+                else:
+                    await asyncio.sleep(0.3)
+
+                send_client = await _get_client_for_mapping(mapping)
+                forwarded_any = False
+
+                for dest_link in mapping.destination_links:
+                    dest = dest_link.destination
+                    dest_id = _fix_chat_id(dest.chat_id)
+                    dest_name = dest.title or str(dest.chat_id)
+                    use_tag = getattr(mapping.filters, "forward_tag", True)
+                    if should_copy:
+                        use_tag = False
+                    try:
+                        await _forward_message(
+                            send_client,
+                            message,
+                            dest_id,
+                            use_forward_tag=use_tag,
+                            new_caption=new_caption,
+                            new_text=new_text,
+                        )
+                        record_destination_forwarded(db_session, dest.id)
+                        job["forwarded"] += 1
+                        job["target_counts"][dest_name] = job["target_counts"].get(dest_name, 0) + 1
+                        forwarded_any = True
+                        await asyncio.sleep(0.2)
+                    except Exception as e:
+                        print(f"[Catchup] Mapping {mapping.id} -> Error to {dest_id}: {e}")
+
+                if forwarded_any:
+                    record_forward_success(db_session, mapping.id, msg_link, now_str)
+
+            record_source_processed(db_session, source.chat_id, msg_link, now_str)
+            job["processed"] += 1
+            job["remaining"] = max(0, job["total"] - job["processed"])
+            if msg_link:
+                job["current_link"] = msg_link
+
+            now_mono = time.monotonic()
+            if on_progress and (now_mono - last_ui_update >= 2.0 or job["remaining"] == 0):
+                try:
+                    await on_progress(dict(job))
+                    last_ui_update = now_mono
+                except Exception:
+                    pass
+
+        job["status"] = "completed"
         return {
             "status": "ok",
-            "processed": total_processed,
-            "forwarded": total_forwarded,
-            "last_link": latest_link,
+            "processed": job["processed"],
+            "remaining": 0,
+            "forwarded": job["forwarded"],
+            "last_link": job["current_link"],
+            "target_counts": job["target_counts"],
         }
 
     except Exception as e:
         print(f"[Catchup] Unexpected error for source {source_id}: {e}")
+        if source_id in _catchup_jobs:
+            _catchup_jobs[source_id]["status"] = "error"
         return {"status": "error", "processed": 0, "forwarded": 0, "error": str(e)}
     finally:
-        if temp_client:
+        for cli in temp_clients_by_acc.values():
             try:
-                await temp_client.stop()
+                await cli.stop()
             except Exception:
                 pass
         db_session.close()
+
+
+def format_live_sync_text(job: dict) -> str:
+    """Format the real-time catch-up sync screen."""
+    total = job.get("total", 0)
+    processed = job.get("processed", 0)
+    remaining = job.get("remaining", 0)
+    forwarded = job.get("forwarded", 0)
+    target_cnt = job.get("target_channels_count", 0)
+    current_link = job.get("current_link") or "N/A"
+    status = job.get("status", "running")
+
+    pct = int((processed / total) * 100) if total > 0 else 100
+    filled = int(round(10 * pct / 100))
+    bar = "■" * filled + "□" * (10 - filled)
+
+    header = "🔄 **SYNCING OLD / MISSED FILES (LIVE)**"
+    if status == "paused":
+        header = "⏸️ **SYNC PAUSED**"
+
+    target_lines = []
+    for t_name, t_cnt in (job.get("target_counts") or {}).items():
+        target_lines.append(f"   • **{t_name}:** `{t_cnt}` file(s)")
+    targets_block = "\n".join(target_lines) if target_lines else "   _No targets_"
+
+    return (
+        f"{header}\n"
+        f"━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"📡 **Source:** `{job.get('source_title', 'Unknown')}`\n"
+        f"📊 **Progress:** `[{bar}] {pct}%`\n"
+        f"📨 **Processed:** `{processed} / {total}`\n"
+        f"⏳ **Remaining:** `{remaining}` message(s)\n"
+        f"📦 **Total Forwarded:** `{forwarded}` file(s)\n"
+        f"📤 **Target Channels ({target_cnt}):**\n{targets_block}\n\n"
+        f"🔗 **Live Last Link:**\n{current_link}"
+    )
+
+
+async def startup_check_and_schedule(source_id: int, app_client):
+    """
+    On bot restart:
+      - If last link is empty -> warn admin with button to set it.
+      - If up to date -> notify admin that files are up to date.
+      - If missing files exist -> notify admin with 'Forward Missing Files Now' button,
+        and auto-trigger catch-up after 2 minutes if admin doesn't click.
+    """
+    if not app_client or config.ADMIN_USER_ID == 0:
+        return
+
+    from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+
+    status_info = await check_source_sync_status(source_id)
+    st = status_info.get("status")
+    src_title = status_info.get("source_title", f"Source #{source_id}")
+
+    if st == "empty_link":
+        try:
+            await app_client.send_message(
+                chat_id=config.ADMIN_USER_ID,
+                text=(
+                    f"⚠️ **Warning: Last Message Link is Empty**\n\n"
+                    f"📡 **Source Channel:** `{src_title}`\n\n"
+                    f"No Last Processed Message Link is set. Please set it now so missing files "
+                    f"during bot downtime can be identified and forwarded automatically."
+                ),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔗 Set Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                ]),
+            )
+        except Exception as e:
+            print(f"[StartupCheck] Failed empty_link notify for {source_id}: {e}")
+        return
+
+    if st == "invalid_link":
+        try:
+            await app_client.send_message(
+                chat_id=config.ADMIN_USER_ID,
+                text=(
+                    f"⚠️ **Invalid Last Source Link**\n\n"
+                    f"📡 **Source Channel:** `{src_title}`\n"
+                    f"🔗 `{status_info.get('link', '')}`\n\n"
+                    f"Please update it in **Forward Dashboard**."
+                ),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔗 Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+                ]),
+            )
+        except Exception as e:
+            print(f"[StartupCheck] Failed invalid_link notify for {source_id}: {e}")
+        return
+
+    if st == "up_to_date":
+        try:
+            await app_client.send_message(
+                chat_id=config.ADMIN_USER_ID,
+                text=(
+                    f"✅ **Files Are Up to Date!**\n\n"
+                    f"📡 **Source Channel:** `{src_title}`\n"
+                    f"📌 **Last Message ID:** `#{status_info.get('last_msg_id')}` "
+                    f"(matches latest message in channel — no missing files)."
+                ),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                ]),
+            )
+        except Exception as e:
+            print(f"[StartupCheck] Failed up_to_date notify for {source_id}: {e}")
+        return
+
+    if st == "missing":
+        missing_count = status_info.get("missing_count", 0)
+        last_id = status_info.get("last_msg_id")
+        top_id = status_info.get("top_id")
+
+        try:
+            alert_msg = await app_client.send_message(
+                chat_id=config.ADMIN_USER_ID,
+                text=(
+                    f"⚠️ **Missing Files Detected After Restart!**\n\n"
+                    f"📡 **Source Channel:** `{src_title}`\n"
+                    f"📌 **Last Processed:** `#{last_id}`\n"
+                    f"🆕 **Latest in Channel:** `#{top_id}`\n"
+                    f"📦 **Missing Messages:** `{missing_count}`\n\n"
+                    f"Click **▶️ Forward Missing Files Now** below, or the bot will "
+                    f"**automatically start forwarding in 2 minutes**."
+                ),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("▶️ Forward Missing Files Now", callback_data=f"fwd_catchup_src_{source_id}")],
+                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                ]),
+            )
+        except Exception as e:
+            print(f"[StartupCheck] Failed missing notify for {source_id}: {e}")
+            return
+
+        async def _auto_trigger():
+            try:
+                await asyncio.sleep(120)
+                if _catchup_jobs.get(source_id, {}).get("status") == "running":
+                    return
+
+                async def _on_prog(job_snap):
+                    try:
+                        await alert_msg.edit_text(
+                            format_live_sync_text(job_snap),
+                            reply_markup=InlineKeyboardMarkup([
+                                [InlineKeyboardButton("⏸️ Pause Sync", callback_data=f"fwd_pause_src_{source_id}")],
+                            ]),
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        pass
+
+                res = await catchup_source_messages(
+                    source_id, app_client=app_client, is_startup=True, on_progress=_on_prog
+                )
+                if res.get("status") == "ok":
+                    t_lines = [
+                        f"   • **{k}:** `{v}` file(s)"
+                        for k, v in (res.get("target_counts") or {}).items()
+                    ]
+                    t_block = "\n".join(t_lines) if t_lines else "   _None_"
+                    await alert_msg.edit_text(
+                        f"✅ **Old Files Synced (Auto-Triggered)!**\n\n"
+                        f"📡 **Source:** `{src_title}`\n"
+                        f"📨 **Messages Processed:** `{res.get('processed', 0)}`\n"
+                        f"📦 **Files Forwarded:** `{res.get('forwarded', 0)}`\n"
+                        f"📤 **Targets:**\n{t_block}\n\n"
+                        f"🔗 **Updated Last Link:**\n{res.get('last_link', 'N/A')}",
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                        ]),
+                        disable_web_page_preview=True,
+                    )
+                elif res.get("status") == "paused":
+                    await alert_msg.edit_text(
+                        f"⏸️ **Auto-Sync Paused**\n\n"
+                        f"📡 **Source:** `{src_title}`\n"
+                        f"📨 **Processed:** `{res.get('processed', 0)}` | **Remaining:** `{res.get('remaining', 0)}`\n"
+                        f"🔗 **Last Link Saved:**\n{res.get('last_link', 'N/A')}",
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton("▶️ Resume Sync", callback_data=f"fwd_catchup_src_{source_id}")],
+                            [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                        ]),
+                        disable_web_page_preview=True,
+                    )
+            except asyncio.CancelledError:
+                pass
+            except Exception as ex:
+                print(f"[StartupCheck] Auto-trigger error for {source_id}: {ex}")
+            finally:
+                _pending_auto_timers.pop(source_id, None)
+
+        cancel_auto_timer(source_id)
+        _pending_auto_timers[source_id] = asyncio.create_task(_auto_trigger())

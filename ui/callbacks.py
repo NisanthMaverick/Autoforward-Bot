@@ -10,6 +10,7 @@ KEY DESIGN:
                        so no startup message is sent).
 """
 
+import asyncio
 import httpx
 import config
 import state_manager as sm
@@ -41,8 +42,15 @@ from ui.keyboards import (
     caption_settings_menu, remove_words_menu,
     admin_access_menu, contact_admin_keyboard, status_keyboard, admin_controls_menu,
     forward_dashboard_menu, forward_dashboard_detail_menu,
+    forward_live_sync_menu, forward_paused_sync_menu,
 )
-from forwarder.catchup import parse_message_link, catchup_source_messages
+from forwarder.catchup import (
+    parse_message_link,
+    catchup_source_messages,
+    format_live_sync_text,
+    request_pause_catchup,
+    get_catchup_job,
+)
 
 
 
@@ -496,30 +504,100 @@ async def _handle_callback_query(client, callback_query):
             if not source.last_processed_link:
                 await callback_query.answer("⚠️ Last source message link is empty! Please set it first.", show_alert=True)
                 return
+
+            active_job = get_catchup_job(source_id)
+            if active_job and active_job.get("status") == "running":
+                await callback_query.answer("🔄 Sync is already running!", show_alert=False)
+                await callback_query.message.edit_text(
+                    format_live_sync_text(active_job),
+                    reply_markup=forward_live_sync_menu(source_id),
+                    disable_web_page_preview=True,
+                )
+                return
+
             s_name = source.title or str(source.chat_id)
-            await callback_query.answer("⏳ Checking for missed messages...", show_alert=False)
-            await callback_query.message.edit_text(
-                f"⏳ **Checking & Forwarding Old/Missed Messages...**\n\n"
+            await callback_query.answer("▶️ Starting live sync...", show_alert=False)
+            status_msg = callback_query.message
+            await status_msg.edit_text(
+                f"🔄 **Starting Old / Missed Files Sync...**\n\n"
                 f"📥 **Source Channel:** `{s_name}`\n"
                 f"🔗 **Starting after:** {source.last_processed_link}\n\n"
-                f"_Please wait..._",
+                f"_Scanning for missed messages..._",
+                reply_markup=forward_live_sync_menu(source_id),
                 disable_web_page_preview=True,
             )
-            res = await catchup_source_messages(source_id, app_client=client, is_startup=False)
-            db.expire_all()
-            source = get_source(db, source_id)
-            if res.get("status") == "ok":
-                status_banner = (
-                    f"✅ **Catch-up Finished:** `{res['processed']}` message(s) processed, "
-                    f"`{res['forwarded']}` file(s) forwarded!\n\n"
+
+            async def _run_live_catchup():
+                async def _on_prog(job_snap):
+                    try:
+                        if job_snap.get("status") == "paused":
+                            await status_msg.edit_text(
+                                format_live_sync_text(job_snap),
+                                reply_markup=forward_paused_sync_menu(source_id),
+                                disable_web_page_preview=True,
+                            )
+                        else:
+                            await status_msg.edit_text(
+                                format_live_sync_text(job_snap),
+                                reply_markup=forward_live_sync_menu(source_id),
+                                disable_web_page_preview=True,
+                            )
+                    except Exception:
+                        pass
+
+                res = await catchup_source_messages(
+                    source_id, app_client=client, is_startup=False, on_progress=_on_prog
                 )
+                db2 = get_session()
+                try:
+                    fresh_src = get_source(db2, source_id)
+                    if res.get("status") == "paused":
+                        banner = (
+                            f"⏸️ **Sync Paused!**\n"
+                            f"• **Processed:** `{res.get('processed', 0)}` | "
+                            f"**Remaining:** `{res.get('remaining', 0)}`\n"
+                            f"• **Forwarded:** `{res.get('forwarded', 0)}` file(s)\n\n"
+                        )
+                        markup = forward_paused_sync_menu(source_id)
+                    elif res.get("status") == "ok":
+                        t_lines = [
+                            f"   • **{k}:** `{v}` file(s)"
+                            for k, v in (res.get("target_counts") or {}).items()
+                        ]
+                        t_block = "\n".join(t_lines) if t_lines else "   _None_"
+                        banner = (
+                            f"✅ **Old Files Synced!**\n"
+                            f"• **Processed:** `{res.get('processed', 0)}` message(s)\n"
+                            f"• **Forwarded:** `{res.get('forwarded', 0)}` file(s)\n"
+                            f"• **Targets:**\n{t_block}\n\n"
+                        )
+                        markup = forward_dashboard_detail_menu(source_id)
+                    else:
+                        banner = f"⚠️ **Sync Note:** {res.get('error', 'Unknown error')}\n\n"
+                        markup = forward_dashboard_detail_menu(source_id)
+
+                    if fresh_src:
+                        await status_msg.edit_text(
+                            banner + _format_forward_dashboard_detail(fresh_src),
+                            reply_markup=markup,
+                            disable_web_page_preview=True,
+                        )
+                except Exception as ex:
+                    print(f"[LiveCatchup] Final UI update error: {ex}")
+                finally:
+                    db2.close()
+
+            asyncio.create_task(_run_live_catchup())
+
+        elif data.startswith("fwd_pause_src_"):
+            if user_id != config.ADMIN_USER_ID:
+                await callback_query.answer("Only the admin can pause sync.", show_alert=True)
+                return
+            source_id = int(data.split("_")[3])
+            if request_pause_catchup(source_id):
+                await callback_query.answer("⏸️ Pausing after current message...", show_alert=False)
             else:
-                status_banner = f"⚠️ **Catch-up Note:** {res.get('error', 'Unknown error')}\n\n"
-            await callback_query.message.edit_text(
-                status_banner + _format_forward_dashboard_detail(source),
-                reply_markup=forward_dashboard_detail_menu(source.id),
-                disable_web_page_preview=True,
-            )
+                await callback_query.answer("No active sync running for this source.", show_alert=True)
 
 
         # ── SOURCES ────────────────────────────────────────────────────────────
