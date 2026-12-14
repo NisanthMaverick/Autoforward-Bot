@@ -9,8 +9,9 @@ from database.crud import (
     record_destination_forwarded,
 )
 from forwarder.filters import passes_filters
-from forwarder.catchup import build_message_link, get_message_signature
+from forwarder.catchup import build_message_link, get_message_signature, get_message_label
 from forwarder.webseries import enqueue_webseries_message
+from forwarder.logger import send_log_message
 
 
 def _fix_chat_id(chat_id: int) -> int:
@@ -203,6 +204,13 @@ async def handle_new_message(client, message, mapping_id: int):
                 msg_link = build_message_link(message)
                 now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 record_forward_success(db_session, mapping.id, msg_link, now_str)
+                await send_log_message(
+                    client,
+                    f"📤 **File Forwarded**\n"
+                    f"• **Route:** `{mapping.name}`\n"
+                    f"• **File:** `{get_message_label(message)}`\n"
+                    f"• **Link:** {msg_link or 'N/A'}",
+                )
 
     finally:
         db_session.close()

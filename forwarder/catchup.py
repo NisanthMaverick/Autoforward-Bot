@@ -681,6 +681,15 @@ async def catchup_source_messages(
                     pass
 
         job["status"] = "completed"
+        if job["forwarded"] > 0:
+            from forwarder.logger import send_log_message
+            await send_log_message(
+                app_client or reader_client,
+                f"✅ **Old Files Synced**\n"
+                f"• **Source:** `{src_title}`\n"
+                f"• **Processed:** `{job['processed']}` | **Forwarded:** `{job['forwarded']}`\n"
+                f"• **Last Link:** {job['current_link']}",
+            )
         return {
             "status": "ok",
             "processed": job["processed"],
@@ -856,6 +865,14 @@ async def startup_check_and_schedule(source_id: int, app_client):
         missing_count = status_info.get("missing_count", 0)
         last_id = status_info.get("last_msg_id")
         top_id = status_info.get("top_id")
+
+        from forwarder.logger import send_log_message
+        await send_log_message(
+            app_client,
+            f"🔎 **Old / Missing Files Detected**\n"
+            f"• **Source:** `{src_title}`\n"
+            f"• **Missing:** `{missing_count}` message(s) (`#{last_id}` ➡️ `#{top_id}`)",
+        )
 
         try:
             alert_msg = await app_client.send_message(

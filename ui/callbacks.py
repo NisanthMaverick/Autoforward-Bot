@@ -30,14 +30,14 @@ from database.crud import (
     is_user_authorized, get_all_users,
     get_all_mappings, update_mapping_last_link,
     get_all_sources, get_all_destinations, update_source_last_link,
-    update_webseries_config, get_setting, set_setting,
+    update_webseries_config, get_setting, set_setting, toggle_webseries_quality,
 )
 from ui.keyboards import (
     main_menu, manage_sources_menu, source_item_menu,
     manage_destinations_menu, dest_item_menu,
     manage_accounts_menu, account_item_menu,
     manage_mappings_menu, edit_mapping_menu,
-    route_config_type_menu, webseries_mappings_menu,
+    route_config_type_menu, webseries_mappings_menu, ws_qualities_menu,
     select_sources_menu, select_dests_menu, select_account_menu,
     filters_menu, doc_types_menu, word_list_menu,
     confirm_delete_menu, welcome_keyboard,
@@ -48,7 +48,7 @@ from ui.keyboards import (
     forward_live_sync_menu, forward_paused_sync_menu,
     forward_mismatch_menu,
 )
-from forwarder.webseries import DEFAULT_HEADER_TEMPLATE
+from forwarder.webseries import DEFAULT_HEADER_TEMPLATE, extract_series_name_from_message
 from forwarder.logger import send_log_message
 from forwarder.catchup import (
     parse_message_link,
@@ -133,12 +133,15 @@ def _format_mapping_text(mapping) -> str:
         bold_str = "ON" if getattr(mapping, "bold_header", True) else "OFF"
         tag_str = "ON" if (mapping.filters and getattr(mapping.filters, "forward_tag", True)) else "OFF"
         hdr_fmt = "Custom" if getattr(mapping, "header_template", None) else "Default"
+        q_list = getattr(mapping, "allowed_qualities", None) or []
+        q_str = ", ".join(q_list) if q_list else "All"
         ws_block = (
             f"\n📺 **Webseries Settings:**\n"
             f"   • **Series Name:** `{s_name}` | **Year:** `{s_year}`\n"
             f"   • **Last Episode:** `{ep_str}` | **Weekly Eps:** `{batch_sz}`\n"
-            f"   • **Header:** `{hdr_fmt}` | **Bold:** `{bold_str}`\n"
-            f"   • **Forward Tag:** `{tag_str}` | **End Sticker:** `{emoji_str}`\n"
+            f"   • **Qualities:** `{q_str}` | **Header:** `{hdr_fmt}`\n"
+            f"   • **Bold Header:** `{bold_str}` | **Forward Tag:** `{tag_str}`\n"
+            f"   • **End Sticker:** `{emoji_str}`\n"
         )
 
     return (
@@ -961,8 +964,9 @@ async def _handle_callback_query(client, callback_query):
             })
             await callback_query.message.edit_text(
                 "🎬 **Set Series Name**\n\n"
-                "Send the exact **Series Name** to match incoming files (e.g. `Heart Beat`).\n"
-                "Only files containing this series name will be forwarded on this route.\n\n"
+                "• **Forward a sample episode file** here and the bot will extract the exact Series Name automatically,\n"
+                "• OR type the **Series Name** (e.g. `Heart Beat`).\n\n"
+                "Only files matching this Series Name will be forwarded on this route.\n"
                 "Send /cancel to go back."
             )
 
@@ -1055,6 +1059,43 @@ async def _handle_callback_query(client, callback_query):
                 await callback_query.message.edit_text(
                     _format_mapping_text(mapping),
                     reply_markup=edit_mapping_menu(mapping)
+                )
+
+        elif data.startswith("ws_qualities_"):
+            mapping_id = int(data.split("_")[2])
+            mapping = get_mapping(db, mapping_id)
+            if mapping:
+                q_list = getattr(mapping, "allowed_qualities", None) or []
+                await callback_query.message.edit_text(
+                    "🎞️ **Allowed Webseries Qualities**\n\n"
+                    "Select which qualities to forward (e.g. `480p`, `720p`, `1080p` and leave `4K` unchecked to ignore 4K).\n"
+                    "If none are selected, **all qualities** are allowed.",
+                    reply_markup=ws_qualities_menu(mapping_id, q_list)
+                )
+
+        elif data.startswith("ws_q_toggle_"):
+            parts = data.split("_")
+            q_val = parts[3]
+            mapping_id = int(parts[4])
+            mapping = toggle_webseries_quality(db, mapping_id, q_val)
+            if mapping:
+                q_list = getattr(mapping, "allowed_qualities", None) or []
+                await send_log_message(client, f"⚙️ **Webseries Qualities Updated**\n• Route: `{mapping.name}`\n• Allowed: `{', '.join(q_list) or 'All'}`")
+                await callback_query.message.edit_text(
+                    "🎞️ **Allowed Webseries Qualities**\n\n"
+                    "Select which qualities to forward (if none selected, **all qualities** are allowed).",
+                    reply_markup=ws_qualities_menu(mapping_id, q_list)
+                )
+
+        elif data.startswith("ws_q_clear_"):
+            mapping_id = int(data.split("_")[3])
+            mapping = update_webseries_config(db, mapping_id, allowed_qualities=[])
+            if mapping:
+                await send_log_message(client, f"⚙️ **Webseries Qualities Updated**\n• Route: `{mapping.name}`\n• Allowed: `All`")
+                await callback_query.message.edit_text(
+                    "🎞️ **Allowed Webseries Qualities**\n\n"
+                    "All qualities are now allowed.",
+                    reply_markup=ws_qualities_menu(mapping_id, [])
                 )
 
         # ── MAPPING DETAIL ─────────────────────────────────────────────────────
@@ -1939,11 +1980,14 @@ async def handle_user_message(client, message):
 
         elif state == sm.STATE_WS_SERIES_NAME:
             mapping_id = state_data.get("mapping_id")
-            val = text.strip()
+            extracted = extract_series_name_from_message(message)
+            val = extracted if (getattr(message, "document", None) or getattr(message, "video", None) or getattr(message, "forward_from_chat", None)) else text.strip()
+            if not val:
+                val = text.strip()
             if not val:
                 await _respond_or_edit(
                     client, message.chat.id, message, state_data,
-                    "Series name cannot be empty. Try again or send /cancel."
+                    "Could not detect Series Name. Forward a sample episode file or type the name, or send /cancel."
                 )
                 return
             mapping = update_webseries_config(db, mapping_id, series_name=val)
@@ -1951,7 +1995,7 @@ async def handle_user_message(client, message):
             await send_log_message(client, f"⚙️ **Webseries Updated**\n• Route: `{mapping.name}`\n• Series Name: `{val}`")
             await _respond_or_edit(
                 client, message.chat.id, message, state_data,
-                f"✅ Series Name updated to `{val}`!\n\n{_format_mapping_text(mapping)}",
+                f"✅ Series Name set to `{val}`!\n\n{_format_mapping_text(mapping)}",
                 reply_markup=edit_mapping_menu(mapping)
             )
 

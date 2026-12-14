@@ -43,6 +43,39 @@ def _normalize_text(val: str) -> str:
     return re.sub(r"[._\-]+", " ", (val or "")).strip().lower()
 
 
+def extract_series_name_from_message(message) -> str | None:
+    """
+    Extract a clean series name from a forwarded sample episode file or message.
+    Example: 'Heart Beat S03E77 Weight of the Past!.mkv' -> 'Heart Beat'
+    """
+    raw = ""
+    for attr in ("document", "video", "animation"):
+        obj = getattr(message, attr, None)
+        if obj and getattr(obj, "file_name", None):
+            raw = obj.file_name
+            break
+    if not raw:
+        raw = getattr(message, "caption", None) or getattr(message, "text", None) or ""
+    if not raw:
+        return None
+
+    # Take first line, strip extension
+    line = raw.splitlines()[0].strip()
+    line = re.sub(r"\.[a-zA-Z0-9]{2,4}$", "", line)
+    # Cut off at Season/Episode, Year, or Quality marker
+    m_cut = re.search(
+        r"(?:\(?\b(?:19\d{2}|20\d{2})\b\)?|\b[sS]\d{1,2}\s*\.?\s*(?:[eE]|[eE][pP]|[eE]pisode)|\b[sS]eason\b|\b(?:2160p|4k|1080p|720p|480p|360p)\b)",
+        line,
+        re.IGNORECASE,
+    )
+    if m_cut:
+        line = line[:m_cut.start()]
+
+    line = re.sub(r"[._]+", " ", line)
+    line = re.sub(r"[\s\-–:|(\[]+$", "", line).strip()
+    return line if line else None
+
+
 def parse_webseries_metadata(message, series_name: str = None) -> dict | None:
     """
     Extract Webseries metadata (season, episode, quality, languages, file_size, year)
@@ -98,7 +131,7 @@ def parse_webseries_metadata(message, series_name: str = None) -> dict | None:
     m_q = re.search(r"(2160p|4k|1080p|720p|540p|480p|360p|240p)", combined, re.IGNORECASE)
     if m_q:
         q_raw = m_q.group(1).lower()
-        quality = "4K" if q_raw == "4k" else q_raw
+        quality = "4K" if q_raw in ("4k", "2160p") else q_raw
     else:
         quality = "HD"
 
@@ -342,6 +375,11 @@ async def enqueue_webseries_message(client, message, mapping):
     """
     meta = parse_webseries_metadata(message, series_name=mapping.series_name)
     if not meta:
+        return
+
+    # Filter by allowed qualities if configured
+    allowed_q = [q.lower() for q in (getattr(mapping, "allowed_qualities", None) or [])]
+    if allowed_q and meta["quality"].lower() not in allowed_q:
         return
 
     # Skip episodes already forwarded

@@ -237,6 +237,8 @@ def edit_mapping_menu(mapping):
         batch_sz = getattr(mapping, "batch_size", 4) or 4
         bold_on = getattr(mapping, "bold_header", True)
         fwd_tag_on = getattr(mapping.filters, "forward_tag", True) if mapping.filters else True
+        q_list = getattr(mapping, "allowed_qualities", None) or []
+        q_label = ", ".join(q_list) if q_list else "All"
         rows.extend([
             [
                 InlineKeyboardButton(f"🎬 Series: {s_name}", callback_data=f"ws_set_name_{mapping.id}"),
@@ -247,11 +249,14 @@ def edit_mapping_menu(mapping):
                 InlineKeyboardButton(f"📦 Weekly Eps: {batch_sz}", callback_data=f"ws_set_batch_{mapping.id}"),
             ],
             [
+                InlineKeyboardButton(f"🎞️ Qualities: {q_label}", callback_data=f"ws_qualities_{mapping.id}"),
                 InlineKeyboardButton(f"📝 Header Format", callback_data=f"ws_set_header_{mapping.id}"),
-                InlineKeyboardButton(f"🅱️ Bold Header {_check(bold_on)}", callback_data=f"ws_toggle_bold_{mapping.id}"),
             ],
             [
+                InlineKeyboardButton(f"🅱️ Bold Header {_check(bold_on)}", callback_data=f"ws_toggle_bold_{mapping.id}"),
                 InlineKeyboardButton(f"🏷️ Forward Tag {_check(fwd_tag_on)}", callback_data=f"ws_toggle_tag_{mapping.id}"),
+            ],
+            [
                 InlineKeyboardButton(f"🎭 End Sticker: {sticker_label}", callback_data=f"ws_set_emoji_{mapping.id}"),
             ],
         ])
@@ -274,6 +279,27 @@ def edit_mapping_menu(mapping):
     return InlineKeyboardMarkup(rows)
 
 # ─── SOURCE MULTI-SELECT ──────────────────────────────────────────────────────
+
+SUPPORTED_WEBSERIES_QUALITIES = ["360p", "480p", "720p", "1080p", "4K"]
+
+
+def ws_qualities_menu(mapping_id: int, allowed_qualities: list):
+    selected = list(allowed_qualities or [])
+    buttons = []
+    row = []
+    for q in SUPPORTED_WEBSERIES_QUALITIES:
+        checked = "✅" if q in selected else "⬜"
+        row.append(InlineKeyboardButton(f"{checked} {q}", callback_data=f"ws_q_toggle_{q}_{mapping_id}"))
+        if len(row) == 3:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    if selected:
+        buttons.append([InlineKeyboardButton("🗑️ Allow All Qualities", callback_data=f"ws_q_clear_{mapping_id}")])
+    buttons.append(_back(f"edit_map_{mapping_id}"))
+    return InlineKeyboardMarkup(buttons)
+
 
 def select_sources_menu(all_sources, selected_ids: list, mapping_id: int):
     """Show all sources with checkmarks for currently selected ones."""

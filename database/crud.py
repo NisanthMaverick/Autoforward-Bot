@@ -120,6 +120,9 @@ def init_db():
             if 'bold_header' not in m_columns:
                 conn.execute(text("ALTER TABLE mappings ADD COLUMN bold_header BOOLEAN DEFAULT TRUE NOT NULL"))
                 conn.commit()
+            if 'allowed_qualities' not in m_columns:
+                conn.execute(text("ALTER TABLE mappings ADD COLUMN allowed_qualities JSON DEFAULT '[]' NOT NULL"))
+                conn.commit()
     except Exception as e:
         print(f"[Database] Auto-migration mappings webseries columns error: {e}")
 
@@ -307,6 +310,19 @@ def update_webseries_config(session, mapping_id: int, **kwargs):
         for k, v in kwargs.items():
             if hasattr(mapping, k):
                 setattr(mapping, k, v)
+        session.commit()
+        session.refresh(mapping)
+    return mapping
+
+def toggle_webseries_quality(session, mapping_id: int, quality: str):
+    mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
+    if mapping:
+        current = list(mapping.allowed_qualities or [])
+        if quality in current:
+            current.remove(quality)
+        else:
+            current.append(quality)
+        mapping.allowed_qualities = current
         session.commit()
         session.refresh(mapping)
     return mapping
