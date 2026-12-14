@@ -38,6 +38,9 @@ class Source(Base):
     user_id = Column(Integer, ForeignKey('users.id', ondelete="CASCADE"), nullable=False)
     chat_id = Column(BigInteger, nullable=False)
     title = Column(String, nullable=True)
+    processed_count = Column(Integer, default=0, nullable=False)
+    last_processed_link = Column(String, nullable=True)
+    last_processed_at = Column(String, nullable=True)
 
     user = relationship("User", back_populates="sources")
     mapping_links = relationship("MappingSource", back_populates="source", cascade="all, delete-orphan")
@@ -50,6 +53,7 @@ class Destination(Base):
     user_id = Column(Integer, ForeignKey('users.id', ondelete="CASCADE"), nullable=False)
     chat_id = Column(BigInteger, nullable=False)
     title = Column(String, nullable=True)
+    forwarded_count = Column(Integer, default=0, nullable=False)
 
     user = relationship("User", back_populates="destinations")
     mapping_links = relationship("MappingDestination", back_populates="destination", cascade="all, delete-orphan")

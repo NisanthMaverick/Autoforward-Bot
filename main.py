@@ -193,21 +193,27 @@ async def main():
     try:
         from database.models import Mapping
         from clients_manager import start_mapping_client
-        from forwarder.catchup import catchup_mapping_messages
+        from forwarder.catchup import catchup_source_messages
         
         active_mappings = db_session.query(Mapping).filter(Mapping.is_active == True).all()
         print(f"[BOT] Found {len(active_mappings)} active mapping(s) to restart.")
+        active_source_ids = set()
         for mapping in active_mappings:
             if mapping.account:
                 try:
                     await start_mapping_client(mapping, mapping.account)
-                    asyncio.create_task(
-                        catchup_mapping_messages(mapping.id, app_client=app, is_startup=True)
-                    )
+                    for sl in mapping.source_links:
+                        if sl.source_id:
+                            active_source_ids.add(sl.source_id)
                 except Exception as e:
                     print(f"[BOT] Failed to start active mapping {mapping.id}: {e}")
             else:
                 print(f"[BOT] Mapping {mapping.id} ({mapping.name}) has no assigned account.")
+
+        for src_id in active_source_ids:
+            asyncio.create_task(
+                catchup_source_messages(src_id, app_client=app, is_startup=True)
+            )
     except Exception as ex:
         print(f"[BOT] Error starting active mappings on startup: {ex}")
     finally:

@@ -58,15 +58,16 @@ def status_keyboard():
     ])
 
 
-def forward_dashboard_menu(mappings):
+def forward_dashboard_menu(sources):
     buttons = []
-    for m in mappings:
-        status_icon = "🟢" if m.is_active else "🔴"
-        count = m.forwarded_count or 0
+    for s in sources:
+        label = s.title or str(s.chat_id)
+        warn = "" if s.last_processed_link else " ⚠️"
+        count = s.processed_count or 0
         buttons.append([
             InlineKeyboardButton(
-                f"{status_icon} {m.name} ({count} forwarded)",
-                callback_data=f"fwd_dash_map_{m.id}"
+                f"📡 {label} ({count} processed){warn}",
+                callback_data=f"fwd_dash_src_{s.id}"
             )
         ])
     buttons.append([InlineKeyboardButton("🔄 Refresh", callback_data="forward_dashboard")])
@@ -74,10 +75,10 @@ def forward_dashboard_menu(mappings):
     return InlineKeyboardMarkup(buttons)
 
 
-def forward_dashboard_detail_menu(mapping_id: int):
+def forward_dashboard_detail_menu(source_id: int):
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔗 Set / Update Last Link", callback_data=f"fwd_set_link_{mapping_id}")],
-        [InlineKeyboardButton("▶️ Forward Missed Now", callback_data=f"fwd_catchup_{mapping_id}")],
+        [InlineKeyboardButton("🔗 Set / Update Last Source Link", callback_data=f"fwd_set_src_link_{source_id}")],
+        [InlineKeyboardButton("▶️ Forward Old / Missed Files", callback_data=f"fwd_catchup_src_{source_id}")],
         _back("forward_dashboard")
     ])
 

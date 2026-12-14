@@ -66,6 +66,26 @@ def init_db():
     except Exception as e:
         print(f"[Database] Auto-migration mappings dashboard columns error: {e}")
 
+    # Auto-migration: check forward dashboard columns in sources & destinations
+    try:
+        s_columns = [c['name'] for c in inspector.get_columns('sources')]
+        d_columns = [c['name'] for c in inspector.get_columns('destinations')]
+        with engine.connect() as conn:
+            if 'processed_count' not in s_columns:
+                conn.execute(text("ALTER TABLE sources ADD COLUMN processed_count INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+            if 'last_processed_link' not in s_columns:
+                conn.execute(text("ALTER TABLE sources ADD COLUMN last_processed_link VARCHAR"))
+                conn.commit()
+            if 'last_processed_at' not in s_columns:
+                conn.execute(text("ALTER TABLE sources ADD COLUMN last_processed_at VARCHAR"))
+                conn.commit()
+            if 'forwarded_count' not in d_columns:
+                conn.execute(text("ALTER TABLE destinations ADD COLUMN forwarded_count INTEGER DEFAULT 0 NOT NULL"))
+                conn.commit()
+    except Exception as e:
+        print(f"[Database] Auto-migration sources/destinations dashboard columns error: {e}")
+
 def get_session():
     return SessionLocal()
 
@@ -229,6 +249,37 @@ def get_user_mappings(session, user_id: int):
 
 def get_all_mappings(session):
     return session.query(Mapping).order_by(Mapping.id).all()
+
+def get_all_sources(session):
+    return session.query(Source).order_by(Source.id).all()
+
+def get_all_destinations(session):
+    return session.query(Destination).order_by(Destination.id).all()
+
+def record_source_processed(session, chat_id: int, message_link: str = None, timestamp_str: str = None):
+    """Update last_processed_link and processed_count for all Source rows matching chat_id."""
+    sources = session.query(Source).filter(Source.chat_id == chat_id).all()
+    for src in sources:
+        src.processed_count = (src.processed_count or 0) + 1
+        if message_link:
+            src.last_processed_link = message_link
+        if timestamp_str:
+            src.last_processed_at = timestamp_str
+    if sources:
+        session.commit()
+
+def record_destination_forwarded(session, dest_id: int):
+    dest = session.query(Destination).filter(Destination.id == dest_id).first()
+    if dest:
+        dest.forwarded_count = (dest.forwarded_count or 0) + 1
+        session.commit()
+
+def update_source_last_link(session, source_id: int, link: str | None):
+    src = session.query(Source).filter(Source.id == source_id).first()
+    if src:
+        src.last_processed_link = link
+        session.commit()
+    return src
 
 def record_forward_success(session, mapping_id: int, message_link: str = None, timestamp_str: str = None):
     mapping = session.query(Mapping).filter(Mapping.id == mapping_id).first()
