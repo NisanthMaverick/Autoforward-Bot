@@ -330,10 +330,13 @@ async def check_source_sync_status(source_id: int) -> dict:
 
 async def verify_source_target_match(source_id: int) -> dict:
     """
-    Compare the Source channel's message at source.last_processed_link with the Target channel(s)'
-    last message. Returns {'matched': True} if they match, or {'matched': False, ...} if mismatched.
+    Compare the Source channel's message at source.last_processed_link with the live latest
+    message in the Target channel(s) (fetched directly from Telegram, not from DB, so manual
+    forwards by the admin to the Target channel are detected).
+    Returns {'matched': True} if they match, or {'matched': False, ...} if mismatched.
     """
     from clients_manager import _active_clients
+    from database.models import Account
 
     db_session = get_session()
     temp_clients_by_acc: dict[int, Client] = {}
@@ -358,17 +361,18 @@ async def verify_source_target_match(source_id: int) -> dict:
         if not mappings:
             return {"matched": True}
 
-        async def _get_cli(m):
-            if m.id in _active_clients:
-                return _active_clients[m.id]
-            if m.account_id in temp_clients_by_acc:
-                return temp_clients_by_acc[m.account_id]
-            cli = await _create_temp_client(m.account, f"ver_src_{source.id}")
-            temp_clients_by_acc[m.account_id] = cli
+        async def _get_cli_for_account(acc):
+            for mid, cli in _active_clients.items():
+                if getattr(cli, "account_id", None) == acc.id:
+                    return cli
+            if acc.id in temp_clients_by_acc:
+                return temp_clients_by_acc[acc.id]
+            cli = await _create_temp_client(acc, f"ver_src_{source.id}")
+            temp_clients_by_acc[acc.id] = cli
             return cli
 
         reader_m = next((m for m in mappings if m.id in _active_clients), mappings[0])
-        reader_cli = await _get_cli(reader_m)
+        reader_cli = await _get_cli_for_account(reader_m.account)
         src_chat = await reader_cli.get_chat(chat_ref)
         src_msg = await reader_cli.get_messages(src_chat.id, message_ids=last_msg_id)
 
@@ -384,51 +388,53 @@ async def verify_source_target_match(source_id: int) -> dict:
         src_sig = get_message_signature(src_msg)
         src_label = get_message_label(src_msg)
 
+        # Find any userbot account for the user as a fallback to read Target channel history
+        # when a route uses a Bot (since Telegram forbids get_chat_history for Bots).
+        fallback_userbot = (
+            db_session.query(Account)
+            .filter(Account.user_id == source.user_id, Account.is_bot == False)
+            .first()
+        )
+
         for m in mappings:
-            cli = await _get_cli(m)
+            history_acc = m.account if not m.account.is_bot else fallback_userbot
+            if not history_acc:
+                # No userbot available to read live target channel history
+                continue
+
+            cli = await _get_cli_for_account(history_acc)
             for dl in m.destination_links:
                 dest = dl.destination
                 if not dest:
                     continue
                 d_title = dest.title or str(dest.chat_id)
 
-                if not m.account.is_bot:
-                    dst_last = None
-                    try:
-                        async for dm in cli.get_chat_history(dest.chat_id, limit=1):
-                            dst_last = dm
-                            break
-                    except Exception as e:
-                        print(f"[Verify] get_chat_history failed for dest {dest.chat_id}: {e}")
-                        continue
+                dst_last = None
+                try:
+                    async for dm in cli.get_chat_history(dest.chat_id, limit=1):
+                        dst_last = dm
+                        break
+                except Exception as e:
+                    print(f"[Verify] get_chat_history failed for dest {dest.chat_id}: {e}")
+                    continue
 
-                    if not dst_last:
-                        continue
+                if not dst_last:
+                    continue
 
-                    fwd_orig_id = getattr(dst_last, "forward_from_message_id", None)
-                    dst_sig = get_message_signature(dst_last)
-                    if fwd_orig_id == src_msg.id:
-                        continue
-                    if src_sig and dst_sig and src_sig == dst_sig:
-                        continue
+                fwd_orig_id = getattr(dst_last, "forward_from_message_id", None)
+                dst_sig = get_message_signature(dst_last)
+                if fwd_orig_id == src_msg.id:
+                    continue
+                if src_sig and dst_sig and src_sig == dst_sig:
+                    continue
 
-                    return {
-                        "matched": False,
-                        "source_title": source.title or str(source.chat_id),
-                        "dest_title": d_title,
-                        "src_label": src_label,
-                        "dst_label": get_message_label(dst_last),
-                    }
-                else:
-                    # Bots cannot call get_chat_history; compare against stored last_file_sig if recorded
-                    if dest.last_file_sig and src_sig and dest.last_file_sig != src_sig:
-                        return {
-                            "matched": False,
-                            "source_title": source.title or str(source.chat_id),
-                            "dest_title": d_title,
-                            "src_label": src_label,
-                            "dst_label": "Different file last forwarded to this target",
-                        }
+                return {
+                    "matched": False,
+                    "source_title": source.title or str(source.chat_id),
+                    "dest_title": d_title,
+                    "src_label": src_label,
+                    "dst_label": get_message_label(dst_last),
+                }
 
         return {"matched": True}
     except Exception as e:
