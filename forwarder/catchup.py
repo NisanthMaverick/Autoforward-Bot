@@ -1,6 +1,7 @@
 import asyncio
 import re
 import time
+import traceback
 from datetime import datetime
 from pyrogram import Client
 import config
@@ -224,7 +225,7 @@ async def _find_latest_message_id(client, source_chat_id: int, is_bot: bool, sta
                 return top_id, []
             for cur in range(start_after_id + 1, top_id + 1, batch_size):
                 batch_ids = list(range(cur, min(cur + batch_size, top_id + 1)))
-                msgs = await client.get_messages(source_chat_id, message_ids=batch_ids)
+                msgs = await client.get_messages(source_chat_id, message_ids=batch_ids, replies=0)
                 if not isinstance(msgs, list):
                     msgs = [msgs]
                 valid = [
@@ -240,7 +241,7 @@ async def _find_latest_message_id(client, source_chat_id: int, is_bot: bool, sta
     top_id = start_after_id
     while True:
         batch_ids = list(range(cur, cur + batch_size))
-        msgs = await client.get_messages(source_chat_id, message_ids=batch_ids)
+        msgs = await client.get_messages(source_chat_id, message_ids=batch_ids, replies=0)
         if not isinstance(msgs, list):
             msgs = [msgs]
         existing = [m for m in msgs if m is not None and not getattr(m, "empty", False)]
@@ -296,9 +297,15 @@ async def check_source_sync_status(source_id: int) -> dict:
             temp_client = await _create_temp_client(account, f"chk_src_{source.id}")
             client = temp_client
 
-        source_chat = await client.get_chat(chat_ref)
+        target_chat_id = source.chat_id
+        try:
+            source_chat = await client.get_chat(chat_ref)
+            target_chat_id = source_chat.id
+        except Exception as ge:
+            print(f"[StartupCheck] get_chat({chat_ref}) warning for source {source.id}: {ge}")
+
         top_id, missing_msgs = await _find_latest_message_id(
-            client, source_chat.id, account.is_bot, last_msg_id
+            client, target_chat_id, account.is_bot, last_msg_id
         )
 
         if not missing_msgs or top_id <= last_msg_id:
@@ -318,7 +325,8 @@ async def check_source_sync_status(source_id: int) -> dict:
             "missing_count": len(missing_msgs),
         }
     except Exception as e:
-        return {"status": "error", "error": str(e)}
+        traceback.print_exc()
+        return {"status": "error", "source_title": locals().get("src_title", f"Source #{source_id}"), "error": str(e)}
     finally:
         if temp_client:
             try:
@@ -374,7 +382,7 @@ async def verify_source_target_match(source_id: int) -> dict:
         reader_m = next((m for m in mappings if m.id in _active_clients), mappings[0])
         reader_cli = await _get_cli_for_account(reader_m.account)
         src_chat = await reader_cli.get_chat(chat_ref)
-        src_msg = await reader_cli.get_messages(src_chat.id, message_ids=last_msg_id)
+        src_msg = await reader_cli.get_messages(src_chat.id, message_ids=last_msg_id, replies=0)
 
         if not src_msg or getattr(src_msg, "empty", False):
             return {
