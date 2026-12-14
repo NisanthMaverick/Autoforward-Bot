@@ -791,7 +791,7 @@ async def startup_check_and_schedule(source_id: int, app_client):
             await app_client.send_message(
                 chat_id=config.ADMIN_USER_ID,
                 text=(
-                    f"✅ **Files Are Up to Date!**\n\n"
+                    f"✅ **Last Files Are Up to Date!**\n\n"
                     f"📡 **Source Channel:** `{src_title}`\n"
                     f"📌 **Last Message ID:** `#{status_info.get('last_msg_id')}` "
                     f"(matches latest message in channel — no missing files)."
@@ -802,6 +802,23 @@ async def startup_check_and_schedule(source_id: int, app_client):
             )
         except Exception as e:
             print(f"[StartupCheck] Failed up_to_date notify for {source_id}: {e}")
+        return
+
+    if st == "error":
+        try:
+            await app_client.send_message(
+                chat_id=config.ADMIN_USER_ID,
+                text=(
+                    f"⚠️ **Startup Sync Check Error**\n\n"
+                    f"📡 **Source Channel:** `{src_title}`\n"
+                    f"❗ **Reason:** `{status_info.get('error', 'Unknown error')}`"
+                ),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("📈 Open Forward Dashboard", callback_data="forward_dashboard")],
+                ]),
+            )
+        except Exception as e:
+            print(f"[StartupCheck] Failed error notify for {source_id}: {e}")
         return
 
     if st == "missing":
